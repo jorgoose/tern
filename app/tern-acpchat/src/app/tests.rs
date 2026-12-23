@@ -946,6 +946,47 @@ fn antigravity_turns_take_a_second_prompt_and_end_with_its_answer() {
 }
 
 #[test]
+fn editing_an_antigravity_prompt_cuts_the_session_before_it_where_agy_can() {
+	for (version, method) in [("1.6.0", "session/fork"), ("1.5.32", "session/new")] {
+		let mut chat = Chat::with(json!({
+			"protocolVersion": 1,
+			"agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}}},
+			"agentInfo": {"name": "Antigravity ACP Server", "version": version},
+		}));
+		for (text, id) in [("A", "step-1"), ("B", "step-2")] {
+			chat.submit(text, Delivery::Interrupt);
+			let update = serde_json::from_value(json!({
+				"sessionUpdate": "agent_message_chunk",
+				"messageId": id,
+				"content": {"type": "text", "text": "reply"},
+			}))
+			.expect("a reply chunk");
+			let note = acp::SessionNotification::new(acp::SessionId::new("s1"), update);
+			chat.app.event(&mut chat.ui, Event::Update(note));
+			chat.answer(Some(text), Ok(json!({"stopReason": "end_turn"})));
+		}
+		let items = chat.app.transcript.items();
+		let second = items
+			.iter()
+			.rposition(|item| matches!(item.entry, Entry::User(_)))
+			.expect("B's card");
+		chat.app.rewind(second);
+		assert_eq!(chat.app.draft.composer.text, "B");
+		let edit = &chat.wire(3)[2];
+		assert_eq!(edit["method"], method, "{version}");
+		if method == "session/fork" {
+			assert_eq!(edit["params"]["sessionId"], "s1");
+			assert_eq!(edit["params"]["_meta"]["jetbrains"]["air"]["fork"]["messageId"], "step-1");
+			// The copy opens with its history.
+			chat.reply(|p| matches!(p, Pending::Fork), Ok(json!({"sessionId": "s2"})));
+			let load = &chat.wire(4)[3];
+			assert_eq!(load["method"], "session/load");
+			assert_eq!(load["params"]["sessionId"], "s2");
+		}
+	}
+}
+
+#[test]
 fn a_steer_refused_for_a_sign_in_keeps_the_reply_and_asks_once_the_turn_settles() {
 	let auth = || Err(RpcError::new(RpcError::AUTH_REQUIRED, "Authentication required"));
 	let end_turn = || Ok(json!({"stopReason": "end_turn"}));

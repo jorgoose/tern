@@ -388,7 +388,9 @@ impl RelayText {
 /// it against the item ids of its turns (its agent message chunks carry the
 /// item id) and forks after the turn holding it, falling back to the
 /// fingerprint of an agent message's text. Both read the same id: the
-/// `messageId` of the turn's last text block.
+/// `messageId` of the turn's last text block. Antigravity resolves
+/// `message_id` only (its ids are keyed by step) and cuts after the turn
+/// holding it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForkPoint {
 	/// The assistant message's `messageId`.
