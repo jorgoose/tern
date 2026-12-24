@@ -94,6 +94,9 @@ pub fn steering(init: &acp::InitializeResponse) -> bool {
 /// Antigravity's `agentInfo.name` (`agy acp`).
 const ANTIGRAVITY: &str = "Antigravity ACP Server";
 
+/// Codex's `agentInfo.name` (`codex-acp`).
+const CODEX: &str = "@agentclientprotocol/codex-acp";
+
 /// Whether the agent steers its running turn with another `session/prompt`.
 ///
 /// Antigravity, which advertises nothing for it, answers the prompt before
@@ -103,6 +106,17 @@ pub fn prompt_steering(init: &acp::InitializeResponse) -> bool {
 		.agent_info
 		.as_ref()
 		.is_some_and(|info| info.name == ANTIGRAVITY)
+}
+
+/// Whether commands steer the running turn instead of waiting for it to end.
+///
+/// Codex's `_session/steering` passes the text to the model unparsed, so its
+/// commands wait for the turn to end. Other agents handle the command.
+pub fn steers_commands(init: &acp::InitializeResponse) -> bool {
+	init
+		.agent_info
+		.as_ref()
+		.is_none_or(|info| info.name != CODEX)
 }
 
 /// `_session/steering` params: `{sessionId, prompt, _meta: {steering:

@@ -1056,6 +1056,47 @@ impl Chat {
 }
 
 #[test]
+fn codex_commands_wait_for_the_turn_while_other_agents_steer_them() {
+	let init = |name: &str| {
+		json!({
+			"protocolVersion": 1,
+			"agentInfo": {"name": name, "version": "1.0.0"},
+			"_meta": {"steering": {"supported": true}},
+		})
+	};
+	let commands = || {
+		vec![
+			acp::AvailableCommand::new("status", "Show status"),
+			acp::AvailableCommand::new("$tidy", "Tidy up"),
+		]
+	};
+
+	let mut codex = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	codex.app.transcript.session.commands = commands();
+	codex.submit("A", Delivery::Interrupt);
+	codex.submit("/status", Delivery::Interrupt);
+	assert_eq!(codex.sent(2), ["session/new", "session/prompt"]);
+	assert_eq!(texts(&codex.app.prompts.queue), ["/status"]);
+	codex.answer(Some("A"), Ok(json!({"stopReason": "end_turn"})));
+	assert_eq!(codex.sent(3), ["session/new", "session/prompt", "session/prompt"]);
+	assert_eq!(codex.prompted(2), ["A", "/status"]);
+
+	let mut skill = Chat::opened(init("@agentclientprotocol/codex-acp"));
+	skill.app.transcript.session.commands = commands();
+	skill.submit("A", Delivery::Interrupt);
+	skill.submit("/$tidy", Delivery::Interrupt);
+	assert_eq!(skill.sent(3), ["session/new", "session/prompt", "_session/steering"]);
+	assert!(skill.app.prompts.queue.is_empty());
+
+	let mut claude = Chat::opened(init("claude-agent-acp"));
+	claude.app.transcript.session.commands = commands();
+	claude.submit("A", Delivery::Interrupt);
+	claude.submit("/status", Delivery::Interrupt);
+	assert_eq!(claude.sent(3), ["session/new", "session/prompt", "_session/steering"]);
+	assert!(claude.app.prompts.queue.is_empty());
+}
+
+#[test]
 fn antigravity_turns_take_a_second_prompt_and_end_with_its_answer() {
 	let end_turn = || Ok(json!({"stopReason": "end_turn"}));
 	let mut chat = Chat::agy();

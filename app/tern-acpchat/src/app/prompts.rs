@@ -288,12 +288,17 @@ impl App {
 		if self.command(ui, text) {
 			return;
 		}
+		let waits = self.waits_for_turn(text);
 		let prompt = Queued {
 			text: text.to_owned(),
 			attachments: self.draft.composer.take_attachments(),
 			delivery,
 		};
-		match self.gate().lane(delivery) {
+		let lane = match self.gate().lane(delivery) {
+			Lane::Steer if waits => Lane::Queue,
+			lane => lane,
+		};
+		match lane {
 			Lane::Steer => self.steer(prompt),
 			Lane::Interrupt => {
 				enqueue(&mut self.prompts.queue, prompt);
@@ -343,6 +348,29 @@ impl App {
 			.init
 			.as_ref()
 			.is_some_and(|init| !ext::steering(init) && ext::prompt_steering(init))
+	}
+
+	/// Whether a slash command waits for the running turn to end instead of
+	/// steering into it: Codex passes steered text to the model unparsed.
+	fn waits_for_turn(&self, text: &str) -> bool {
+		let Some(init) = self.agent.init.as_ref() else {
+			return false;
+		};
+		if ext::steers_commands(init) {
+			return false;
+		}
+		let Some(name) = text
+			.strip_prefix('/')
+			.and_then(|rest| rest.split_whitespace().next())
+		else {
+			return false;
+		};
+		self
+			.transcript
+			.session
+			.commands
+			.iter()
+			.any(|command| !command.name.starts_with('$') && command.name.eq_ignore_ascii_case(name))
 	}
 
 	/// Whether a `session/prompt` is in flight. An agent steered with another

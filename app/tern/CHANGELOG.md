@@ -68,6 +68,7 @@ versions (`src/changelog.rs`).
 - Oversized provider logos covered the buttons and tabs next to them in omp's Provider icon sheet
 - After signing in to an agent with another account, its chat could keep showing the previous account's limits
 - Scrolling a chat while an agent worked used more GPU than needed at fractional display scales
+- Commands such as `/status` or `/compact` sent while Codex was working went to the model as text; they now run when the turn ends
 
 #### Remote
 
