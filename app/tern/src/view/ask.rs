@@ -20,7 +20,9 @@
 //!
 //! Every message box Tern shows goes through [`message_box_then`]: where
 //! the system has none to show (Linux without `zenity` or `kdialog`), Tern
-//! draws the question as an alert over the panel instead.
+//! draws the question as an alert over the panel instead. What a close or
+//! quit asks goes through [`message_box_once`], so asking to close again
+//! opens no second question; a Linux window always draws those.
 //!
 //! [`Settings::clipboard_write`]: crate::settings::Settings::clipboard_write
 //! [`Settings::hyperlinks`]: crate::settings::Settings::hyperlinks
@@ -82,11 +84,26 @@ const PREVIEW: usize = 300;
 pub struct Asks {
 	/// The panes with a copy question open.
 	copying: Vec<u64>,
+	/// The questions [`message_box_once`] has open.
+	once:    Vec<Once>,
 	/// The close question on screen ([`close`]).
 	closing: Option<DialogHandle>,
 	/// The pairing question on screen ([`pair`]).
 	#[cfg(native)]
 	pairing: Option<DialogHandle>,
+}
+
+/// What a message box's answer runs.
+type Then = Box<dyn FnOnce(&mut Tern, DialogResult)>;
+
+/// A question open until it is answered ([`message_box_once`]).
+struct Once {
+	/// The blocks it is about, sorted (none: the window).
+	blocks: Vec<u64>,
+	/// Its title: what it asks about them.
+	title:  Option<String>,
+	/// What its answer runs: what the newest request asked for.
+	then:   Then,
 }
 
 /// What a message box asks.
@@ -610,7 +627,7 @@ pub fn quit_tern(app: &mut Tern, running: &[String]) {
 		cancel: Some(1),
 		checkbox: None,
 	};
-	ask(app, question, Ask::QuitTern);
+	message_box_once(app, &[], question, |app, result| answer(app, Ask::QuitTern, &result));
 }
 
 /// Asks whether to disconnect from cloud host `host`, which discards
@@ -877,6 +894,55 @@ fn ask(app: &mut Tern, question: MessageBox, ask: Ask) {
 	message_box_then(app, question, move |app, result| answer(app, ask, &result));
 }
 
+/// Asks `message` about `blocks` (none: about the window) unless the same
+/// question about them is open. Returns whether it opened one.
+///
+/// An open question goes on as the newest request says: closing a block and
+/// then its tab asks once, and the answer closes the tab.
+///
+/// A Linux window asks in an alert Tern draws ([`drawn`]): a `zenity` or
+/// `kdialog` box is a window of its own (`zenity` 4 takes no parent, a
+/// Wayland window has none to give), which can open behind Tern's.
+pub fn message_box_once(
+	app: &mut Tern,
+	blocks: &[u64],
+	message: MessageBox,
+	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
+) -> bool {
+	let mut blocks = blocks.to_vec();
+	blocks.sort_unstable();
+	let title = message.title.clone();
+	let then: Then = Box::new(then);
+	if let Some(open) = app
+		.asks
+		.once
+		.iter_mut()
+		.find(|open| open.blocks == blocks && open.title == title)
+	{
+		open.then = then;
+		return false;
+	}
+	app.asks
+		.once
+		.push(Once { blocks: blocks.clone(), title: title.clone(), then });
+	let answered = move |app: &mut Tern, result| {
+		let open = &mut app.asks.once;
+		if let Some(at) = open
+			.iter()
+			.position(|open| open.blocks == blocks && open.title == title)
+		{
+			let asked = open.swap_remove(at);
+			(asked.then)(app, result);
+		}
+	};
+	if cfg!(target_os = "linux") && app.system.attached() {
+		drawn(app, message, answered);
+	} else {
+		message_box_then(app, message, answered);
+	}
+	true
+}
+
 /// Shows `message` in the system's message box; its answer runs `then`.
 /// Where the system has none to show (Linux without `zenity` or
 /// `kdialog`), Tern asks in an alert it draws instead ([`drawn`]), so
@@ -904,7 +970,7 @@ struct Drawn {
 	/// The checkbox's state (false without one).
 	checked: Cell<bool>,
 	/// What runs with the answer; the first answer takes it.
-	then:    RefCell<Option<Box<dyn FnOnce(&mut Tern, DialogResult)>>>,
+	then:    RefCell<Option<Then>>,
 }
 
 impl Drawn {
@@ -951,15 +1017,15 @@ fn drawn(
 	}
 	let default = default.min(labels.len() - 1);
 	let cancel = cancel.filter(|&c| c < labels.len());
-	let then: Box<dyn FnOnce(&mut Tern, DialogResult)> = Box::new(then);
+	let then: Then = Box::new(then);
 	let state = Rc::new(Drawn {
 		handle:  Cell::new(None),
 		checked: Cell::new(checkbox.as_ref().is_some_and(|(_, on)| *on)),
 		then:    RefCell::new(Some(then)),
 	});
 	let (heading, text) = match title {
-		Some(title) => (title, Some(message)),
-		None => (message, None),
+		Some(title) if title != message => (title, Some(message)),
+		_ => (message, None),
 	};
 	let warns = matches!(kind, MessageKind::Warning | MessageKind::Error);
 	let primary = Rc::clone(&state);
@@ -1296,11 +1362,15 @@ mod tests {
 	/// ⌘Q (Quit Tern) asks as closing the last window does: with a command
 	/// running and Running programs (the default) or Always, never with
 	/// Never; Cancel keeps Tern open and the program running, Quit quits.
+	/// Pressed again while it asks, it opens no second question; once
+	/// cancelled, it asks again.
 	#[test]
 	fn quitting_asks_first_while_a_program_is_busy() {
+		let mut app = sleeping(ConfirmClose::RunningPrograms);
 		for (button, quits) in [(1, false), (0, true)] {
-			let mut app = sleeping(ConfirmClose::RunningPrograms);
-			Command::Quit.run(&mut app);
+			for _ in 0..3 {
+				Command::Quit.run(&mut app);
+			}
 			assert!(!app.quit, "nothing quits before the answer");
 			let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
 				panic!("one quit question is open");

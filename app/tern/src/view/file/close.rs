@@ -3,12 +3,17 @@
 
 use super::*;
 
-/// Asks `message` about `ask`'s blocks; the answer goes to [`answer`].
+/// Asks `message` about `ask`'s blocks, once while it is open; the answer
+/// goes to [`answer`].
 pub(super) fn ask_message(app: &mut Tern, message: MessageBox, ask: Ask) {
-	app.files.asking.extend_from_slice(ask.blocks());
-	crate::view::ask::message_box_then(app, message, move |app: &mut Tern, result| {
-		answer(app, ask, &result);
-	});
+	let blocks = ask.blocks().to_vec();
+	let opened =
+		crate::view::ask::message_box_once(app, &blocks, message, move |app: &mut Tern, result| {
+			answer(app, ask, &result);
+		});
+	if opened {
+		app.files.asking.extend(blocks);
+	}
 }
 
 /// The app quits: notes closed within their Undo go for good, and an

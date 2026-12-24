@@ -30,6 +30,7 @@ versions (`src/changelog.rs`).
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
 - Files or text dropped just as the view under the pointer redrew were ignored
+- Closing something unsaved again while Tern asked about it, or quitting again, opened another question each time
 - Pasting over a selection could freeze the editor with word wrap on and deleted lines visible inline
 - Opening a YAML file nested thousands of levels deep crashed Tern
 - Semantic highlighting from some language servers could color the wrong part of a line in the editor
@@ -83,6 +84,7 @@ versions (`src/changelog.rs`).
 
 #### Linux
 
+- "Save changes?" and the question before quitting could open behind the window, out of sight; Tern now asks inside it
 - On Wayland, a file opened with `tern open` from a file manager or another program left the Tern window behind it
 - On NixOS, a tab with a CPU or memory limit could fail to open, saying `systemctl` isn't installed
 - On WSLg, the mouse wheel scrolled too slowly and without smoothing

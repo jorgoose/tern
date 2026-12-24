@@ -1432,7 +1432,10 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 			view.closing = Some(then);
 		}
 	}
-	ask_message(app, message, Ask::Close { blocks: ids, then });
+	let blocks = ids.clone();
+	crate::view::ask::message_box_once(app, &ids, message, move |app: &mut Tern, result| {
+		answer(app, Ask::Close { blocks, then }, &result);
+	});
 	true
 }
 

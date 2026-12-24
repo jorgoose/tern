@@ -3172,9 +3172,10 @@ fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		cancel: Some(cancel),
 		checkbox: None,
 	};
-	message_box_then(app, message, move |app, result| {
+	let blocks = ids.clone();
+	message_box_once(app, &ids, message, move |app, result| {
 		if let DialogResult::Message { button, .. } = result {
-			answer_close(app, &ids, writes, then, button);
+			answer_close(app, &blocks, writes, then, button);
 		}
 	});
 	true
@@ -3258,6 +3259,23 @@ pub fn message_box_then(
 	crate::view::ask::message_box_then(app, message, move |app: &mut Tern, result| {
 		answered(app, result, then);
 	});
+}
+
+/// [`message_box_then`] for a question about `blocks` a close asks, once
+/// while it is open ([`crate::view::ask::message_box_once`]).
+pub fn message_box_once(
+	app: &mut Tern,
+	blocks: &[u64],
+	message: MessageBox,
+	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
+) {
+	let opened =
+		crate::view::ask::message_box_once(app, blocks, message, move |app: &mut Tern, result| {
+			answered(app, result, then);
+		});
+	if opened {
+		app.sqlite.asking += 1;
+	}
 }
 
 /// Opens native open dialog `dialog`; its answer runs `then`, after which

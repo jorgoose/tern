@@ -484,7 +484,7 @@ pub fn ask_close(
 		cancel:   Some(2),
 		checkbox: None,
 	};
-	super::message_box_then(app, message, then);
+	super::message_box_once(app, &[id], message, then);
 	true
 }
 
