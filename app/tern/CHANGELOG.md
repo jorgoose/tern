@@ -35,6 +35,7 @@ versions (`src/changelog.rs`).
 - Semantic highlighting from some language servers could color the wrong part of a line in the editor
 - The added and removed line counts in a git diff's header stacked on two lines, and ran together on phones
 - Tooltips with a long file path ran past their edge and over the window instead of wrapping
+- Long sentences in a status bar widget's card, such as the Load average verdict, ran past the card's edge instead of wrapping
 - M4A audio could not replay or loop after reaching the end
 - System notifications could stay on screen after a program stopped waiting for you or you had seen its pane
 - Agent notifications showed a box or question mark in place of a session's icon
