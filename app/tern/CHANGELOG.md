@@ -80,6 +80,7 @@ versions (`src/changelog.rs`).
 
 - Codex CLI and other programs that detect the terminal from its environment did not show images in WSL panes
 - `ssh` from nushell could end with "missing or unsuitable terminal: xterm-kitty", such as when it starts tmux
+- Moving a chat to a folder on a Linux or macOS host asked to create the folder although it was there
 
 #### Linux
 
