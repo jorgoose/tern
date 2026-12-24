@@ -10,7 +10,7 @@
 use std::path::Path;
 
 #[cfg(native)]
-use crate::{Lang, text::SourceText};
+use crate::{Lang, text::SourceText, walk};
 
 /// Kind of runnable target shown in the editor gutter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,9 +52,12 @@ pub fn runnables(
 	let mut out = Vec::new();
 	let root = tree.root_node();
 	match lang {
-		Lang::Rust => collect_rust(root, text, file_path, &mut Vec::new(), &mut out),
+		Lang::Rust => collect_rust(root, text, file_path, &mut out),
 		Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
-			collect_js_ts(root, text, file_path, &mut out);
+			walk::named(root, |node| {
+				collect_js_ts(node, text, file_path, &mut out);
+				true
+			});
 		},
 		Lang::Python => collect_python(root, text, file_path, None, &mut out),
 		Lang::Go => collect_go(root, text, &mut out),
@@ -67,17 +70,30 @@ pub fn runnables(
 }
 
 #[cfg(native)]
+fn items(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
+	let mut cursor = node.walk();
+	node.named_children(&mut cursor).collect()
+}
+
+#[cfg(native)]
 fn collect_rust(
-	node: tree_sitter::Node<'_>,
+	root: tree_sitter::Node<'_>,
 	text: &impl SourceText,
 	file_path: Option<&Path>,
-	mod_stack: &mut Vec<String>,
 	out: &mut Vec<Runnable>,
 ) {
-	let mut cursor = node.walk();
-	let children: Vec<tree_sitter::Node<'_>> = node.named_children(&mut cursor).collect();
-
-	for (i, &child) in children.iter().enumerate() {
+	// The items of the file and of each open `mod` with the next one to read,
+	// and those mods' names.
+	let mut open = vec![(items(root), 0)];
+	let mut mod_stack: Vec<String> = Vec::new();
+	while let Some((children, next)) = open.last_mut() {
+		let i = *next;
+		*next += 1;
+		let Some(&child) = children.get(i) else {
+			open.pop();
+			mod_stack.pop();
+			continue;
+		};
 		match child.kind() {
 			"function_item" => {
 				let Some(name_node) = child.child_by_field_name("name") else {
@@ -111,7 +127,7 @@ fn collect_rust(
 				}
 
 				if is_test {
-					let qualified = qualified_rust_path(mod_stack, &name);
+					let qualified = qualified_rust_path(&mod_stack, &name);
 					out.push(Runnable {
 						kind: RunnableKind::Test,
 						label: format!("Run test {name}"),
@@ -120,7 +136,7 @@ fn collect_rust(
 						symbol: qualified,
 					});
 				} else if is_bench {
-					let qualified = qualified_rust_path(mod_stack, &name);
+					let qualified = qualified_rust_path(&mod_stack, &name);
 					out.push(Runnable {
 						kind: RunnableKind::Bench,
 						label: format!("Run bench {name}"),
@@ -163,7 +179,7 @@ fn collect_rust(
 					}
 				}
 				if is_test_mod && child.child_by_field_name("body").is_some() {
-					let qualified = qualified_rust_path(mod_stack, &mod_name);
+					let qualified = qualified_rust_path(&mod_stack, &mod_name);
 					out.push(Runnable {
 						kind:    RunnableKind::Suite,
 						label:   format!("Run tests in {mod_name}"),
@@ -174,8 +190,7 @@ fn collect_rust(
 				}
 				if let Some(body) = child.child_by_field_name("body") {
 					mod_stack.push(mod_name);
-					collect_rust(body, text, file_path, mod_stack, out);
-					mod_stack.pop();
+					open.push((items(body), 0));
 				}
 			},
 			_ => {},
@@ -240,6 +255,7 @@ fn rust_main_command(file_path: Option<&Path>) -> String {
 	"cargo run".to_owned()
 }
 
+/// The test or suite the call `node` declares, if it does.
 #[cfg(native)]
 fn collect_js_ts(
 	node: tree_sitter::Node<'_>,
@@ -285,11 +301,6 @@ fn collect_js_ts(
 				});
 			}
 		}
-	}
-
-	let mut cursor = node.walk();
-	for child in node.named_children(&mut cursor) {
-		collect_js_ts(child, text, file_path, out);
 	}
 }
 

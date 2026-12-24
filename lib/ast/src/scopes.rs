@@ -51,45 +51,48 @@ pub fn enclosing_scopes(
 
 #[cfg(native)]
 fn collect_scopes(
-	node: tree_sitter::Node<'_>,
+	root: tree_sitter::Node<'_>,
 	text: &impl SourceText,
 	line: usize,
 	out: &mut Vec<ScopeHeader>,
 ) {
-	let start_row = node.start_position().row;
-	let mut end_row = node.end_position().row;
-	if node.end_position().column == 0 && end_row > start_row {
-		end_row -= 1;
-	}
-	if line < start_row || line > end_row {
-		return;
-	}
+	let mut next = Some(root);
+	while let Some(node) = next.take() {
+		let start_row = node.start_position().row;
+		let mut end_row = node.end_position().row;
+		if node.end_position().column == 0 && end_row > start_row {
+			end_row -= 1;
+		}
+		if line < start_row || line > end_row {
+			return;
+		}
 
-	if end_row > start_row
-		&& let Some(scope) = node_to_scope(node, text, start_row, end_row)
-	{
-		out.push(scope);
-	}
+		if end_row > start_row
+			&& let Some(scope) = node_to_scope(node, text, start_row, end_row)
+		{
+			out.push(scope);
+		}
 
-	let mut cursor = node.walk();
-	if cursor.goto_first_child() {
-		loop {
-			let child = cursor.node();
-			if child.is_named() {
-				let cs = child.start_position().row;
-				let mut ce = child.end_position().row;
-				if child.end_position().column == 0 && ce > cs {
-					ce -= 1;
+		let mut cursor = node.walk();
+		if cursor.goto_first_child() {
+			loop {
+				let child = cursor.node();
+				if child.is_named() {
+					let cs = child.start_position().row;
+					let mut ce = child.end_position().row;
+					if child.end_position().column == 0 && ce > cs {
+						ce -= 1;
+					}
+					if line >= cs && line <= ce {
+						// Only one sibling can cover `line` cleanly; stop after
+						// matching.
+						next = Some(child);
+						break;
+					}
 				}
-				if line >= cs && line <= ce {
-					collect_scopes(child, text, line, out);
-					// Only one sibling can cover `line` cleanly; stop after
-					// matching.
+				if !cursor.goto_next_sibling() {
 					break;
 				}
-			}
-			if !cursor.goto_next_sibling() {
-				break;
 			}
 		}
 	}
