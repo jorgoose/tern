@@ -152,3 +152,4 @@ app/tern/target/
 !/lib/markdown-view/images/*.webp
 !/app/tern/assets/**
 !/app/tern-clawdi/assets/**
+!/commands/*.png
