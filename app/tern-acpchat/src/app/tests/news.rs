@@ -431,6 +431,35 @@ fn an_agent_keeps_its_own_changelog() {
 }
 
 #[test]
+fn clear_starts_a_new_chat_when_the_agent_has_no_own() {
+	let (mut chat, _) = Chat::updated(None, Some(CHANGELOG));
+	chat.initialized();
+	chat.session("s1");
+	chat.submit("/clear", Delivery::Interrupt);
+	let wire = chat.wire(2);
+	assert_eq!(chat.sent(2), ["session/new", "session/new"]);
+	assert!(wire.iter().all(|m| m["method"] != "session/prompt"));
+	chat.session("s2");
+	assert_eq!(chat.app.session.id, Some(acp::SessionId::new("s2")));
+}
+
+#[test]
+fn an_agent_keeps_its_own_clear() {
+	let (mut chat, _) = Chat::updated(None, Some(CHANGELOG));
+	chat.initialized();
+	chat.session("s1");
+	chat.app.transcript.session.commands =
+		vec![acp::AvailableCommand::new("clear", "The agent's own")];
+	let commands = chat.app.all_commands();
+	let own: Vec<_> = commands.iter().filter(|(n, _)| n == "clear").collect();
+	assert!(matches!(own[..], [(_, about)] if about == "The agent's own"));
+	chat.submit("/clear", Delivery::Interrupt);
+	assert_eq!(chat.prompted(1), ["/clear"]);
+	let wire = chat.wire(2);
+	assert_eq!(wire.iter().filter(|m| m["method"] == "session/new").count(), 1);
+}
+
+#[test]
 fn a_group_unfolds_and_stays_open() {
 	let (mut chat, _) = Chat::updated(Some("1.6.0"), Some(CHANGELOG));
 	chat.initialized();
