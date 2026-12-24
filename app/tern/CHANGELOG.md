@@ -23,6 +23,10 @@ versions (`src/changelog.rs`).
 
 - Tables in chats have padded cells and give long text a readable width: short columns wrap to two lines first, then the table scrolls sideways
 
+#### omp & agent chats
+
+- Commands in an agent chat's / list have their own icons
+
 ### Fixed
 
 - Columns scrolled under a chat table's pinned first column showed through it

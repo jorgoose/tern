@@ -15,7 +15,10 @@ use crate::{
 	model::Tone,
 	osc,
 	overlay::{self, Feed},
-	overlays::{auth::SignOut, help::Help, picker::Picker, roster::Roster, traffic::Traffic},
+	overlays::{
+		auth::SignOut, completion::Command, help::Help, picker::Picker, roster::Roster,
+		traffic::Traffic,
+	},
 	view,
 };
 
@@ -38,6 +41,28 @@ const COMMANDS: &[(&str, &str)] = &[
 	("quit", "commands.quit"),
 	("exit", "commands.quit"),
 ];
+
+/// The `/` list's icon for local command `name`.
+fn icon(name: &str) -> &'static str {
+	match name {
+		"agent" => "agent",
+		"model" => "model",
+		"mode" => "swap",
+		"config" => "settings",
+		"sessions" => "history",
+		"new" => "plus",
+		"fork" => "branch",
+		"rewind" => "revert",
+		"agents" => "users",
+		"copy" => "copy",
+		"log" => "list",
+		"changelog" => "news",
+		"logout" => "signOut",
+		"help" => "help",
+		"quit" | "exit" => "power",
+		_ => "slash",
+	}
+}
 
 /// The exported log's file name: `<agent>-<UTC yyyymmdd-hhmmss>.jsonl`.
 pub(super) fn log_name(agent: &str, now: Timestamp) -> String {
@@ -250,9 +275,18 @@ impl App {
 	}
 
 	/// Local and agent commands, for completion.
-	pub(super) fn all_commands(&self) -> Vec<(String, String)> {
-		let mut commands = self.local_commands();
-		commands.extend(self.agent_commands());
+	pub(super) fn all_commands(&self) -> Vec<Command> {
+		let mut commands: Vec<Command> = self
+			.local_commands()
+			.into_iter()
+			.map(|(name, about)| Command { icon: icon(&name), name, about })
+			.collect();
+		commands.extend(
+			self
+				.agent_commands()
+				.into_iter()
+				.map(|(name, about)| Command { name, about, icon: "action" }),
+		);
 		commands
 	}
 
