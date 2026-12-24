@@ -30,6 +30,8 @@ versions (`src/changelog.rs`).
 - `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
 - Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
 - Files or text dropped just as the view under the pointer redrew were ignored
+- Choosing a session without tabs in Switch session… went back to the session you were in
+- Typing in a session without tabs could edit the file you had focused in the session before
 - Pasting over a selection could freeze the editor with word wrap on and deleted lines visible inline
 - Opening a YAML file nested thousands of levels deep crashed Tern
 - Semantic highlighting from some language servers could color the wrong part of a line in the editor
