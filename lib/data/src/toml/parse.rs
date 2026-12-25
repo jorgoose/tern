@@ -5,13 +5,9 @@
 use std::{mem, ops::Range};
 
 use crate::{
-	Comment, Comments, Format, Key, Node, NodeId, SyntaxError, Tree, Value, binary::MAX_DEPTH,
+	Comment, Comments, Format, Key, Node, NodeId, SyntaxError, TOO_DEEP, Tree, Value,
+	binary::MAX_DEPTH,
 };
-
-/// The error a collection gets that would put a node deeper than
-/// [`MAX_DEPTH`], however it is written (an array, an inline table, a dotted
-/// key, a header). It is skipped, so the descent stays off the stack's end.
-const TOO_DEEP: &str = "collections nest too deep";
 
 /// How a node came to be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
