@@ -894,24 +894,44 @@ fn ask(app: &mut Tern, question: MessageBox, ask: Ask) {
 	message_box_then(app, question, move |app, result| answer(app, ask, &result));
 }
 
-/// Asks `message` about `blocks` (none: about the window) unless the same
-/// question about them is open. Returns whether it opened one.
+/// A message box to ask with. The default button of a warning is taken to
+/// lose something (Quit, Delete), and is red where Tern draws it, unless the
+/// question is [`Question::safe`].
+pub struct Question {
+	message: MessageBox,
+	/// The default button keeps the user's work.
+	safe:    bool,
+}
+
+impl Question {
+	/// A warning whose default button is the way to lose nothing: Save, before
+	/// closing.
+	pub const fn safe(message: MessageBox) -> Self {
+		Self { message, safe: true }
+	}
+}
+
+impl From<MessageBox> for Question {
+	fn from(message: MessageBox) -> Self {
+		Self { message, safe: false }
+	}
+}
+
+/// Asks `question` about `blocks` (none: about the window) unless the same
+/// one about them is open. Returns whether it opened one.
 ///
 /// An open question goes on as the newest request says: closing a block and
 /// then its tab asks once, and the answer closes the tab.
-///
-/// A Linux window asks in an alert Tern draws ([`drawn`]): a `zenity` or
-/// `kdialog` box is a window of its own (`zenity` 4 takes no parent, a
-/// Wayland window has none to give), which can open behind Tern's.
 pub fn message_box_once(
 	app: &mut Tern,
 	blocks: &[u64],
-	message: MessageBox,
+	question: impl Into<Question>,
 	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
 ) -> bool {
+	let question = question.into();
 	let mut blocks = blocks.to_vec();
 	blocks.sort_unstable();
-	let title = message.title.clone();
+	let title = question.message.title.clone();
 	let then: Then = Box::new(then);
 	if let Some(open) = app
 		.asks
@@ -925,7 +945,7 @@ pub fn message_box_once(
 	app.asks
 		.once
 		.push(Once { blocks: blocks.clone(), title: title.clone(), then });
-	let answered = move |app: &mut Tern, result| {
+	message_box_then(app, question, move |app: &mut Tern, result| {
 		let open = &mut app.asks.once;
 		if let Some(at) = open
 			.iter()
@@ -934,29 +954,31 @@ pub fn message_box_once(
 			let asked = open.swap_remove(at);
 			(asked.then)(app, result);
 		}
-	};
-	if cfg!(target_os = "linux") && app.system.attached() {
-		drawn(app, message, answered);
-	} else {
-		message_box_then(app, message, answered);
-	}
+	});
 	true
 }
 
-/// Shows `message` in the system's message box; its answer runs `then`.
-/// Where the system has none to show (Linux without `zenity` or
-/// `kdialog`), Tern asks in an alert it draws instead ([`drawn`]), so
-/// `then` never sees [`DialogResult::Unshown`].
+/// Shows `question` in the system's message box; its answer runs `then`.
+///
+/// A Linux window asks in an alert Tern draws instead ([`drawn`]): a
+/// `zenity` or `kdialog` box is a window of its own (`zenity` 4 takes no
+/// parent, a Wayland window has none to give), which can open behind Tern's.
+/// So does any other window whose system has no box to show, and `then` never
+/// sees [`DialogResult::Unshown`].
 pub fn message_box_then(
 	app: &mut Tern,
-	message: MessageBox,
+	question: impl Into<Question>,
 	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
 ) {
-	let fallback = message.clone();
+	let question = question.into();
+	if cfg!(target_os = "linux") && app.system.attached() {
+		drawn(app, question, then);
+		return;
+	}
 	app.system
-		.message_box_then(message, move |app: &mut Tern, result| {
+		.message_box_then(question.message.clone(), move |app: &mut Tern, result| {
 			if matches!(result, DialogResult::Unshown) {
-				drawn(app, fallback, then);
+				drawn(app, question, then);
 			} else {
 				then(app, result);
 			}
@@ -991,15 +1013,12 @@ impl Drawn {
 	}
 }
 
-/// Asks `message` in an alert over the panel, as the system's message box
+/// Asks `question` in an alert over the panel, as the system's message box
 /// would: its default button is the primary action (⏎), its cancel button
 /// answers Esc (the default does without one), the other buttons line up
 /// before them, and a title heads the message where it has one.
-fn drawn(
-	app: &mut Tern,
-	message: MessageBox,
-	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
-) {
+fn drawn(app: &mut Tern, question: Question, then: impl FnOnce(&mut Tern, DialogResult) + 'static) {
+	let Question { message, safe } = question;
 	let MessageBox { kind, title, message, detail, buttons, default, cancel, checkbox } = message;
 	// `&` marks a Windows access key.
 	let mut labels: Vec<String> = buttons
@@ -1037,7 +1056,7 @@ fn drawn(
 			MessageKind::Question => Icon::Help,
 			MessageKind::Info | MessageKind::None => Icon::Info,
 		})
-		.danger(warns && cancel != Some(default))
+		.danger(warns && !safe && cancel != Some(default))
 		.primary(labels[default].clone(), move |doc| primary.answer(doc, default))
 		.on_close(move |doc| dismissed.answer(doc, cancel.unwrap_or(default)));
 	dialog = match cancel.filter(|&c| c != default) {
@@ -1357,6 +1376,26 @@ mod tests {
 		press(&mut app, stencil_ui::Key::Enter);
 		assert_eq!(drawn(&app), 0);
 		assert!(opened.get(), "⏎ opens the link");
+
+		// Only a default that loses something is red.
+		let warning = || MessageBox {
+			kind:     MessageKind::Warning,
+			title:    None,
+			message:  String::from("Close?"),
+			detail:   None,
+			buttons:  vec![String::from("Go on"), String::from("Cancel")],
+			default:  0,
+			cancel:   Some(1),
+			checkbox: None,
+		};
+		for (question, red) in [(warning().into(), true), (Question::safe(warning()), false)] {
+			super::drawn(&mut app, question, |_, _| {});
+			app.render();
+			let button = app.ui.focused().expect("the default button");
+			assert_eq!(app.ui.text_content(button), "Go on");
+			assert_eq!(app.ui.has_class(button, "bad"), red);
+			press(&mut app, stencil_ui::Key::Escape);
+		}
 	}
 
 	/// ⌘Q (Quit Tern) asks as closing the last window does: with a command

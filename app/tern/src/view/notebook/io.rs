@@ -1433,7 +1433,8 @@ pub fn ask_close(app: &mut Tern, blocks: &[u64], then: Then) -> bool {
 		}
 	}
 	let blocks = ids.clone();
-	crate::view::ask::message_box_once(app, &ids, message, move |app: &mut Tern, result| {
+	let question = crate::view::ask::Question::safe(message);
+	crate::view::ask::message_box_once(app, &ids, question, move |app: &mut Tern, result| {
 		answer(app, Ask::Close { blocks, then }, &result);
 	});
 	true

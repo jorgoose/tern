@@ -1622,6 +1622,62 @@ fn closing_an_unsaved_block_again_keeps_its_one_question() {
 	assert!(app.files.asking.is_empty(), "nothing is asked any more");
 }
 
+/// The close question where Tern draws it: closing again leaves the one on
+/// screen, Esc takes it away so that closing asks afresh, and ⏎ saves, on a
+/// button that isn't red.
+#[test]
+fn a_drawn_close_question_opens_once_and_again_after_esc() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let hub = hub();
+	let (mut app, _) = window_on(&hub, dir.path());
+	app.session.settings.confirm_close = crate::settings::ConfirmClose::Never;
+	let file = file_in(dir.path(), "note.md", "text\n");
+	let shown = open(&mut app, Open::new(file.clone(), Where::Beside)).expect("a file block");
+	let h = open_document(&mut app, shown, &file, false);
+	until(&mut app, "the load", |app| loaded(app, h));
+	replace_document(&mut app, h, "edited\n");
+	until(&mut app, "the edit", |app| loses_text(app, shown));
+	let drawn = |app: &Tern| {
+		let layers = app.ui.query_all(".mdl-layer").expect("selector");
+		layers
+			.into_iter()
+			.filter(|&layer| !app.ui.is_exiting(layer))
+			.count()
+	};
+	let press = |app: &mut Tern, key| {
+		app.ui.handle_input(stencil_ui::InputEvent::KeyDown {
+			key,
+			mods: stencil_ui::Modifiers::default(),
+			repeat: false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+	};
+
+	for key in [stencil_ui::Key::Escape, stencil_ui::Key::Enter] {
+		assert_eq!(guard::close(&mut app, guard::Target::Pane(shown)), guard::Closing::Asking);
+		let [question] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+			panic!("closing asks");
+		};
+		stencil_window::system::answer_dialog(&mut app, question, DialogResult::Unshown);
+		app.render();
+		for _ in 0..2 {
+			assert_eq!(guard::close(&mut app, guard::Target::Pane(shown)), guard::Closing::Asking);
+			app.render();
+		}
+		assert_eq!((drawn(&app), app.system.dialogs().count()), (1, 0), "one question");
+		let save = app.ui.focused().expect("the default button");
+		assert_eq!(app.ui.text_content(save), "Save");
+		assert!(!app.ui.has_class(save, "bad"), "saving loses nothing");
+		assert!(app.session.pane(shown).is_some());
+		press(&mut app, key);
+		assert_eq!(drawn(&app), 0);
+	}
+	until(&mut app, "the save and the close", |app| app.session.pane(shown).is_none());
+	assert_eq!(std::fs::read_to_string(&file.path).expect("the file"), "edited\n");
+	assert!(app.files.asking.is_empty(), "nothing is asked any more");
+}
+
 /// Save in a block's close question writes a file that does not exist
 /// yet before the block closes.
 #[test]
