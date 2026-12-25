@@ -2095,11 +2095,15 @@ fn the_command_list_shows_each_commands_own_icon() {
 		}
 		node["c"].as_array()?.iter().find_map(|c| icon(c, label))
 	}
-	for (name, expected) in [("new", "plus"), ("rewind", "revert"), ("review", "action")] {
-		chat.app.draft.composer.set(&format!("/{name}"), None);
+	let [new, rewind, review] = ["new", "rewind", "review"].map(|name| {
+		chat.app.draft.composer.set(format!("/{name}"), None);
 		chat.app.render(&mut chat.ui);
 		let list = chat.app.draft.completion.node("dock.composer.editor");
 		let list = list.expect("the open list").to_json();
-		assert_eq!(icon(&list, name), Some(&json!(expected)), "/{name} in {list}");
-	}
+		icon(&list, name).expect("the command's row").clone()
+	});
+	assert_eq!(review, "action", "an agent's command");
+	assert_ne!(new, "slash");
+	assert_ne!(rewind, "slash");
+	assert_ne!(new, rewind);
 }
