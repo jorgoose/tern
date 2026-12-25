@@ -631,7 +631,7 @@ impl Parser<'_> {
 			Some(b'"') => Value::Str(self.basic()?),
 			Some(b'\'') if self.s[self.i..].starts_with("'''") => Value::Str(self.ml_literal()?),
 			Some(b'\'') => Value::Str(self.literal()?),
-			Some(b'[' | b'{') if depth >= MAX_DEPTH => return self.too_deep(),
+			Some(b'[' | b'{') if depth >= MAX_DEPTH => return self.too_deep(depth),
 			Some(b'[') => return self.array(depth),
 			Some(b'{') => return self.inline_table(depth),
 			_ => {
@@ -668,9 +668,13 @@ impl Parser<'_> {
 	/// keep: a null stands for it. What it holds is read with the open
 	/// collections in a list instead of on the stack, so an unclosed one ends
 	/// where [`Self::array`] or [`Self::inline_table`] would have stopped.
-	fn too_deep(&mut self) -> Result<Val, SyntaxError> {
+	/// Past `depth` [`MAX_DEPTH`] its key alone is too deep, which
+	/// [`Self::member`] reports.
+	fn too_deep(&mut self, depth: usize) -> Result<Val, SyntaxError> {
 		let start = self.i;
-		self.errors.push(error(start..start + 1, TOO_DEEP));
+		if depth == MAX_DEPTH {
+			self.errors.push(error(start..start + 1, TOO_DEEP));
+		}
 		// Where each open collection starts.
 		let mut open = Vec::new();
 		loop {
@@ -702,7 +706,11 @@ impl Parser<'_> {
 						need_comma = true;
 					},
 					Some(b',') if need_comma => {
-						self.i += 1;
+						if array {
+							self.i += 1;
+						} else {
+							self.member_comma()?;
+						}
 						need_comma = false;
 					},
 					None if array => return Err(error(at..at + 1, "unclosed array")),
@@ -801,13 +809,7 @@ impl Parser<'_> {
 				members.push(Member { parts, eq, val });
 				self.ws();
 				match self.peek() {
-					Some(b',') => {
-						self.i += 1;
-						self.ws();
-						if self.peek() == Some(b'}') {
-							return Err(error(self.i - 1..self.i, "an inline table ends without a comma"));
-						}
-					},
+					Some(b',') => self.member_comma()?,
 					Some(b'}') => {
 						self.i += 1;
 						break;
@@ -817,6 +819,16 @@ impl Parser<'_> {
 			}
 		}
 		Ok(Val { inline: true, members, ..Val::scalar(Value::Map, start..self.i) })
+	}
+
+	/// The comma after an inline table's member: another member follows it.
+	fn member_comma(&mut self) -> Result<(), SyntaxError> {
+		self.i += 1;
+		self.ws();
+		if self.peek() == Some(b'}') {
+			return Err(error(self.i - 1..self.i, "an inline table ends without a comma"));
+		}
+		Ok(())
 	}
 
 	fn next_char(&self, start: usize) -> Result<char, SyntaxError> {

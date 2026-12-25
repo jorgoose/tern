@@ -351,6 +351,20 @@ fn nesting_up_to_the_depth_limit_parses() {
 }
 
 #[test]
+fn a_key_past_the_depth_limit_is_reported_once_whatever_its_value() {
+	for value in ["1", "[]", "{}", "[1, {k = [2]}]", "{k = 1}"] {
+		for (open, close, parts) in [("", "", MAX_DEPTH + 1), ("a = {", "}", MAX_DEPTH)] {
+			let key = dotted(parts);
+			let text = format!("{open}{key} = {value}{close}\nb = 1\n");
+			let tree = parse(&text);
+			assert_eq!(messages(&tree), ["collections nest too deep"], "{open}… = {value}");
+			assert_eq!(tree.errors[0].span, open.len()..open.len() + key.len(), "{open}… = {value}");
+			assert_eq!(tree.node(at(&tree, "b")).value, Value::Int(1), "{open}… = {value}");
+		}
+	}
+}
+
+#[test]
 fn values_nested_thousands_deep_are_skipped() {
 	const N: usize = 12_000;
 	let lines = "\nb = 1\n[t]\nc = 2\n";
@@ -407,6 +421,7 @@ fn a_skipped_value_ends_where_it_closes() {
 	for (body, message) in [
 		("[1 2]", "expected , or ]"),
 		("{k = 1 l = 2}", "expected , or }"),
+		("{k = 1,}", "an inline table ends without a comma"),
 		("{k 1}", "expected = after the key"),
 		("[x]", "`x` is not a value"),
 	] {
