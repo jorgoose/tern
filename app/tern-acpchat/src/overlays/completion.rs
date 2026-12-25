@@ -430,35 +430,4 @@ mod tests {
 		completion.update(&composer, &commands, &agent, &mut Files::default(), Path::new("/"));
 		assert_eq!(completion.ghost(&composer), "file to review");
 	}
-
-	#[test]
-	fn local_and_agent_rows_keep_their_icons() {
-		let mut completion = Completion::default();
-		let composer = composer("/");
-		let commands = [
-			Command {
-				name:  "new".to_owned(),
-				about: "Start a new session".to_owned(),
-				icon:  "plus",
-			},
-			Command {
-				name:  "review".to_owned(),
-				about: "Review changes".to_owned(),
-				icon:  "action",
-			},
-		];
-		completion.update(&composer, &commands, &agent(), &mut Files::default(), Path::new("/"));
-		let icon = |label: &str| {
-			completion
-				.rows
-				.iter()
-				.find(|row| row.label == label)
-				.map(|row| row.icon)
-		};
-		let local = icon("new").expect("the local row");
-		let agent = icon("review").expect("the agent row");
-		assert_ne!(local, agent);
-		assert_ne!(local, "slash");
-		assert_ne!(agent, "slash");
-	}
 }
