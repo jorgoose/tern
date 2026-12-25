@@ -15,8 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- Choosing a session without tabs in Switch session… went back to the session you were in
-- Typing in a session without tabs could edit the file you had focused in the session before
+- Switching to a session without tabs could jump back, or send your typing to a file hidden in the session you left
 
 ## 1.0.4
 
