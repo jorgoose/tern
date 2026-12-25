@@ -418,8 +418,12 @@ test('after', () => {});
 		for lang in [Lang::JavaScript, Lang::TypeScript, Lang::Tsx] {
 			let tree = parse_str(lang, src).unwrap().unwrap();
 			let found = runnables(&tree, &src, lang, Some(Path::new("a/b.test.js")));
+			// Which of two calls on a line has its button is not said.
+			let shared: Vec<_> = found.iter().filter(|r| r.line == 10).collect();
+			assert_eq!(shared.len(), 1, "{lang:?}: one button for the shared line");
 			let targets: Vec<_> = found
 				.iter()
+				.filter(|r| r.line != 10)
 				.map(|r| (r.kind, r.line, r.symbol.as_str()))
 				.collect();
 			let (test, suite) = (RunnableKind::Test, RunnableKind::Suite);
@@ -432,7 +436,6 @@ test('after', () => {});
 					(suite, 7, "inner"),
 					(test, 8, "template"),
 					(test, 9, "in a branch"),
-					(test, 10, "first on its line"),
 					(test, 15, "last"),
 					(test, 17, "after"),
 				],
@@ -466,13 +469,53 @@ test('after', () => {});
 			assert_eq!(scopes, ["class Deepest", "fn run"]);
 		}
 
-		let mods =
-			format!("{}#[test]\nfn deepest() {{}}\n{}", "mod m {\n".repeat(N), "}\n".repeat(N));
+		let mods = format!(
+			"{}#[test]\nfn deepest() {{}}\n{}#[test]\nfn after() {{}}\n",
+			"mod m {\n".repeat(N),
+			"}\n".repeat(N)
+		);
 		let tree = parse_str(Lang::Rust, &mods).unwrap().unwrap();
 		let found = runnables(&tree, &mods, Lang::Rust, None);
-		assert_eq!(found.len(), 1);
+		assert_eq!(found.len(), 2);
 		assert_eq!(found[0].line, N + 1);
-		assert!(found[0].symbol.ends_with("::m::deepest"));
+		assert_eq!(found[0].symbol, format!("{}deepest", "m::".repeat(N)));
+		assert_eq!(found[1].command, "cargo test after -- --exact --nocapture");
+	}
+
+	#[test]
+	fn rust_attributes_reach_only_the_item_under_them() {
+		let src = "\
+#[test]
+// a comment between
+/* and another */
+#[ignore]
+fn tested() {}
+fn plain() {}
+#[test]
+struct Between;
+fn after_a_struct() {}
+#[cfg(test)]
+mod checks {
+	#[bench]
+	fn timed() {}
+	#[test]
+}
+fn after_a_module() {}
+#[cfg(test)]
+mod elsewhere;
+mod tests {}
+fn main() {}
+";
+		let tree = parse_str(Lang::Rust, src).unwrap().unwrap();
+		let found = runnables(&tree, &src, Lang::Rust, None);
+		let commands: Vec<_> = found.iter().map(|r| (r.line, r.command.as_str())).collect();
+		assert_eq!(commands, [
+			(4, "cargo test tested -- --exact --nocapture"),
+			(10, "cargo test checks"),
+			(12, "cargo bench checks::timed"),
+			(18, "cargo test tests"),
+			(19, "cargo run"),
+		]);
 	}
 
 	#[test]

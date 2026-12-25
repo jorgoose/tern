@@ -69,10 +69,16 @@ pub fn runnables(
 	out
 }
 
+/// What the attributes above the next Rust item say of it.
 #[cfg(native)]
-fn items(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Node<'_>> {
-	let mut cursor = node.walk();
-	node.named_children(&mut cursor).collect()
+#[derive(Default)]
+struct RustAttrs {
+	/// `#[test]` or one like it.
+	test:     bool,
+	/// `#[bench]`.
+	bench:    bool,
+	/// `#[cfg(test)]`.
+	cfg_test: bool,
 }
 
 #[cfg(native)]
@@ -82,119 +88,122 @@ fn collect_rust(
 	file_path: Option<&Path>,
 	out: &mut Vec<Runnable>,
 ) {
-	// The items of the file and of each open `mod` with the next one to read,
-	// and those mods' names.
-	let mut open = vec![(items(root), 0)];
+	let mut cursor = root.walk();
+	if !cursor.goto_first_child() {
+		return;
+	}
+	// The modules the cursor is in, and the attributes read since the last item.
 	let mut mod_stack: Vec<String> = Vec::new();
-	while let Some((children, next)) = open.last_mut() {
-		let i = *next;
-		*next += 1;
-		let Some(&child) = children.get(i) else {
-			open.pop();
-			mod_stack.pop();
-			continue;
-		};
-		match child.kind() {
-			"function_item" => {
-				let Some(name_node) = child.child_by_field_name("name") else {
-					continue;
-				};
-				let name = text
-					.slice(name_node.start_byte()..name_node.end_byte())
-					.trim()
-					.to_owned();
-				let line = child.start_position().row;
-
-				// Check preceding sibling `attribute_item` nodes attached to this
-				// fn.
-				let mut is_test = false;
-				let mut is_bench = false;
-				let mut j = i;
-				while j > 0 {
-					j -= 1;
-					let prev = children[j];
-					if prev.kind() == "attribute_item" {
-						let attr = text.slice(prev.start_byte()..prev.end_byte());
-						if rust_attr_is_test(&attr) {
-							is_test = true;
+	let mut attrs = RustAttrs::default();
+	loop {
+		let node = cursor.node();
+		if node.kind() == "attribute_item" {
+			let attr = text.slice(node.start_byte()..node.end_byte());
+			attrs.test |= rust_attr_is_test(&attr);
+			attrs.bench |= rust_attr_is_bench(&attr);
+			attrs.cfg_test |= attr.contains("cfg(test)");
+		} else if node.is_named() && !node.kind().contains("comment") {
+			let attrs = std::mem::take(&mut attrs);
+			if let Some(name_node) = node.child_by_field_name("name") {
+				let name = text.slice(name_node.start_byte()..name_node.end_byte());
+				let name = name.trim();
+				match node.kind() {
+					"function_item" => {
+						out.extend(rust_fn(node, name, &attrs, &mod_stack, file_path));
+					},
+					"mod_item" if node.child_by_field_name("body").is_some() => {
+						if name == "tests" || attrs.cfg_test {
+							let qualified = qualified_rust_path(&mod_stack, name);
+							out.push(Runnable {
+								kind:    RunnableKind::Suite,
+								label:   format!("Run tests in {name}"),
+								line:    node.start_position().row,
+								command: format!("cargo test {qualified}"),
+								symbol:  qualified,
+							});
 						}
-						if rust_attr_is_bench(&attr) {
-							is_bench = true;
+						let name = name.to_owned();
+						if enter_body(&mut cursor) {
+							mod_stack.push(name);
+							continue;
 						}
-					} else if !prev.kind().contains("comment") {
-						break;
-					}
+					},
+					_ => {},
 				}
-
-				if is_test {
-					let qualified = qualified_rust_path(&mod_stack, &name);
-					out.push(Runnable {
-						kind: RunnableKind::Test,
-						label: format!("Run test {name}"),
-						line,
-						command: format!("cargo test {qualified} -- --exact --nocapture"),
-						symbol: qualified,
-					});
-				} else if is_bench {
-					let qualified = qualified_rust_path(&mod_stack, &name);
-					out.push(Runnable {
-						kind: RunnableKind::Bench,
-						label: format!("Run bench {name}"),
-						line,
-						command: format!("cargo bench {qualified}"),
-						symbol: qualified,
-					});
-				} else if name == "main" && mod_stack.is_empty() {
-					let command = rust_main_command(file_path);
-					out.push(Runnable {
-						kind: RunnableKind::Main,
-						label: "Run main".to_owned(),
-						line,
-						command,
-						symbol: "main".to_owned(),
-					});
-				}
-			},
-			"mod_item" => {
-				let Some(name_node) = child.child_by_field_name("name") else {
-					continue;
-				};
-				let mod_name = text
-					.slice(name_node.start_byte()..name_node.end_byte())
-					.trim()
-					.to_owned();
-				// Check if preceded by `#[cfg(test)]`.
-				let mut is_test_mod = mod_name == "tests";
-				let mut j = i;
-				while j > 0 {
-					j -= 1;
-					let prev = children[j];
-					if prev.kind() == "attribute_item" {
-						let attr = text.slice(prev.start_byte()..prev.end_byte());
-						if attr.contains("cfg(test)") {
-							is_test_mod = true;
-						}
-					} else if !prev.kind().contains("comment") {
-						break;
-					}
-				}
-				if is_test_mod && child.child_by_field_name("body").is_some() {
-					let qualified = qualified_rust_path(&mod_stack, &mod_name);
-					out.push(Runnable {
-						kind:    RunnableKind::Suite,
-						label:   format!("Run tests in {mod_name}"),
-						line:    child.start_position().row,
-						command: format!("cargo test {qualified}"),
-						symbol:  qualified,
-					});
-				}
-				if let Some(body) = child.child_by_field_name("body") {
-					mod_stack.push(mod_name);
-					open.push((items(body), 0));
-				}
-			},
-			_ => {},
+			}
 		}
+		while !cursor.goto_next_sibling() {
+			// Out of the module's body, then of the module.
+			if mod_stack.pop().is_none() {
+				return;
+			}
+			cursor.goto_parent();
+			cursor.goto_parent();
+			attrs = RustAttrs::default();
+		}
+	}
+}
+
+/// Moves `cursor` from an item to the first child of its body; false, where
+/// it was, when the body has none.
+#[cfg(native)]
+fn enter_body(cursor: &mut tree_sitter::TreeCursor<'_>) -> bool {
+	if !cursor.goto_first_child() {
+		return false;
+	}
+	loop {
+		if cursor.field_name() == Some("body") {
+			if cursor.goto_first_child() {
+				return true;
+			}
+			break;
+		}
+		if !cursor.goto_next_sibling() {
+			break;
+		}
+	}
+	cursor.goto_parent();
+	false
+}
+
+/// The test, benchmark or entry point the function `node` is, if it is one.
+#[cfg(native)]
+fn rust_fn(
+	node: tree_sitter::Node<'_>,
+	name: &str,
+	attrs: &RustAttrs,
+	mods: &[String],
+	file_path: Option<&Path>,
+) -> Option<Runnable> {
+	let line = node.start_position().row;
+	if attrs.test {
+		let qualified = qualified_rust_path(mods, name);
+		Some(Runnable {
+			kind: RunnableKind::Test,
+			label: format!("Run test {name}"),
+			line,
+			command: format!("cargo test {qualified} -- --exact --nocapture"),
+			symbol: qualified,
+		})
+	} else if attrs.bench {
+		let qualified = qualified_rust_path(mods, name);
+		Some(Runnable {
+			kind: RunnableKind::Bench,
+			label: format!("Run bench {name}"),
+			line,
+			command: format!("cargo bench {qualified}"),
+			symbol: qualified,
+		})
+	} else if name == "main" && mods.is_empty() {
+		Some(Runnable {
+			kind: RunnableKind::Main,
+			label: "Run main".to_owned(),
+			line,
+			command: rust_main_command(file_path),
+			symbol: "main".to_owned(),
+		})
+	} else {
+		None
 	}
 }
 
