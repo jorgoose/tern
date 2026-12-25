@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{acp, news::Version};
+use crate::{acp, catalog::CODEX_ADAPTER, news::Version};
 
 /// `value[key]` as an owned string; `None` when absent or not a string.
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -94,9 +94,6 @@ pub fn steering(init: &acp::InitializeResponse) -> bool {
 /// Antigravity's `agentInfo.name` (`agy acp`).
 const ANTIGRAVITY: &str = "Antigravity ACP Server";
 
-/// Codex's `agentInfo.name` (`codex-acp`).
-const CODEX: &str = "@agentclientprotocol/codex-acp";
-
 /// Whether the agent steers its running turn with another `session/prompt`.
 ///
 /// Antigravity, which advertises nothing for it, answers the prompt before
@@ -116,7 +113,7 @@ pub fn steers_commands(init: &acp::InitializeResponse) -> bool {
 	init
 		.agent_info
 		.as_ref()
-		.is_none_or(|info| info.name != CODEX)
+		.is_none_or(|info| info.name != CODEX_ADAPTER)
 }
 
 /// `_session/steering` params: `{sessionId, prompt, _meta: {steering:
