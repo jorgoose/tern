@@ -19,7 +19,7 @@ versions (`src/changelog.rs`).
 
 #### Linux
 
-- "Save changes?" and the question before quitting could open behind the window, out of sight; Tern now asks inside it
+- Questions such as "Save changes?" could open behind the window, out of sight; Tern now asks them inside it
 
 ## 1.0.4
 

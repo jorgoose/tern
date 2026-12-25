@@ -18,11 +18,12 @@
 //! `tern://` link from outside Tern asks for ([`resume_session`]).
 //! Each message box's answer runs `answer` with what it asked.
 //!
-//! Every message box Tern shows goes through [`message_box_then`]: where
-//! the system has none to show (Linux without `zenity` or `kdialog`), Tern
-//! draws the question as an alert over the panel instead. What a close or
-//! quit asks goes through [`message_box_once`], so asking to close again
-//! opens no second question; a Linux window always draws those.
+//! Every message box Tern shows goes through [`message_box_then`]: a Linux
+//! window, and any window whose system has none to show, draws it as an
+//! alert over the panel instead. What a close or quit asks goes through
+//! [`message_box_once`], so asking to close again opens no second question.
+//! Only [`super::hangs`] asks the system first everywhere
+//! ([`system_box_then`]).
 //!
 //! [`Settings::clipboard_write`]: crate::settings::Settings::clipboard_write
 //! [`Settings::hyperlinks`]: crate::settings::Settings::hyperlinks
@@ -963,18 +964,29 @@ pub fn message_box_once(
 /// A Linux window asks in an alert Tern draws instead ([`drawn`]): a
 /// `zenity` or `kdialog` box is a window of its own (`zenity` 4 takes no
 /// parent, a Wayland window has none to give), which can open behind Tern's.
-/// So does any other window whose system has no box to show, and `then` never
-/// sees [`DialogResult::Unshown`].
+/// So does any other window whose system has no box to show
+/// ([`system_box_then`]).
 pub fn message_box_then(
 	app: &mut Tern,
 	question: impl Into<Question>,
 	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
 ) {
-	let question = question.into();
 	if cfg!(target_os = "linux") && app.system.attached() {
-		drawn(app, question, then);
-		return;
+		drawn(app, question.into(), then);
+	} else {
+		system_box_then(app, question, then);
 	}
+}
+
+/// [`message_box_then`] for a window that may not draw any more: a Linux one
+/// asks in the system's message box too. Without one Tern draws the question,
+/// so `then` never sees [`DialogResult::Unshown`].
+pub fn system_box_then(
+	app: &mut Tern,
+	question: impl Into<Question>,
+	then: impl FnOnce(&mut Tern, DialogResult) + 'static,
+) {
+	let question = question.into();
 	app.system
 		.message_box_then(question.message.clone(), move |app: &mut Tern, result| {
 			if matches!(result, DialogResult::Unshown) {
