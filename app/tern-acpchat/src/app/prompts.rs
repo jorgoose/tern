@@ -93,6 +93,9 @@ pub(super) struct Gate {
 	pub(super) steers:   bool,
 	/// A refused steer asked for a sign-in, which the queue waits for.
 	pub(super) owed:     bool,
+	/// The submission is a command the agent runs only as a prompt of its
+	/// own, or goes behind one ([`App::held`]).
+	pub(super) held:     bool,
 }
 
 impl Gate {
@@ -100,8 +103,9 @@ impl Gate {
 	/// unanswered steer: while one is out, and while there is no session,
 	/// submissions queue. A new turn waits for the settings the chat set to
 	/// land. A running turn takes one that interrupts as a steer when the
-	/// agent supports them, else stops for it; a follow-up, and anything
-	/// while the turn is already stopping, waits for it to end.
+	/// agent supports them, else stops for it; a follow-up, a command the
+	/// agent wouldn't run from a steer with what is sent after it, and
+	/// anything while the turn is already stopping, waits for it to end.
 	pub(super) const fn lane(self, delivery: Delivery) -> Lane {
 		if !self.session || self.steering {
 			return Lane::Queue;
@@ -116,7 +120,7 @@ impl Gate {
 		if self.stopping || matches!(delivery, Delivery::FollowUp) {
 			Lane::Queue
 		} else if self.steers {
-			Lane::Steer
+			if self.held { Lane::Queue } else { Lane::Steer }
 		} else {
 			Lane::Interrupt
 		}
@@ -288,17 +292,13 @@ impl App {
 		if self.command(ui, text) {
 			return;
 		}
-		let waits = self.waits_for_turn(text);
 		let prompt = Queued {
 			text: text.to_owned(),
 			attachments: self.draft.composer.take_attachments(),
 			delivery,
 		};
-		let lane = match self.gate().lane(delivery) {
-			Lane::Steer if waits => Lane::Queue,
-			lane => lane,
-		};
-		match lane {
+		let gate = Gate { held: self.held(text), ..self.gate() };
+		match gate.lane(delivery) {
 			Lane::Steer => self.steer(prompt),
 			Lane::Interrupt => {
 				enqueue(&mut self.prompts.queue, prompt);
@@ -337,6 +337,8 @@ impl App {
 				.as_ref()
 				.is_some_and(|init| ext::steering(init) || ext::prompt_steering(init)),
 			owed:     self.sign_in.owed,
+			// About a submission: [`App::submit`] fills it in.
+			held:     false,
 		}
 	}
 
@@ -350,14 +352,20 @@ impl App {
 			.is_some_and(|init| !ext::steering(init) && ext::prompt_steering(init))
 	}
 
-	/// Whether a slash command waits for the running turn to end instead of
-	/// steering into it: Codex passes steered text to the model unparsed.
-	fn waits_for_turn(&self, text: &str) -> bool {
+	/// Whether `text` waits for the running turn to end instead of steering
+	/// into it ([`Gate::held`]): a slash command for an agent that runs none
+	/// from a steer (Codex passes steered text to the model unparsed), and
+	/// what is sent while such a command, or a prompt behind it, still waits.
+	/// `/plan`, then `design X`, plans X.
+	fn held(&self, text: &str) -> bool {
 		let Some(init) = self.agent.init.as_ref() else {
 			return false;
 		};
 		if ext::steers_commands(init) {
 			return false;
+		}
+		if ahead(&self.prompts.queue) > 0 {
+			return true;
 		}
 		let Some(name) = text
 			.strip_prefix('/')
