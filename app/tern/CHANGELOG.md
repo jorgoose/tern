@@ -15,6 +15,10 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
+#### Remote
+
+- Going up a folder on a Windows host from macOS or Linux led to an empty path in the folder picker
+
 #### Windows
 
 - Moving a chat to a folder on a Linux or macOS host asked to create the folder although it was there
