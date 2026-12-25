@@ -15,7 +15,7 @@ versions (`src/changelog.rs`).
 
 ### Fixed
 
-- Opening a JavaScript or TypeScript file with thousands of chained calls or strings joined with `+` crashed Tern
+- Opening a file with thousands of chained calls or strings joined with `+` crashed Tern
 
 ## 1.0.4
 
