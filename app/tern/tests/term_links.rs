@@ -141,6 +141,32 @@ fn other_presses_on_a_file_path_stay_the_terminals() {
 }
 
 #[test]
+fn a_click_gives_way_to_what_the_user_does_next() {
+	let none = Vec::<String>::new();
+	for next in ["type \"a\"", "commit \"a\"", "key Escape", "click 60 400"] {
+		let mut window = Window::new("term-links-next", LinkClick::Click);
+		let main = window.main();
+		window.show(&format!("{main}:1:4 is here"));
+		assert_eq!(window.hovered(), Some(main));
+		window.run(&format!("click {AT}"));
+		window.run(next);
+		assert_eq!(window.opened(), none, "{next}");
+	}
+
+	// Another tab comes to the front without a key or a press.
+	let mut window = Window::new("term-links-away", LinkClick::Click);
+	let main = window.main();
+	window.show(&format!("{main}:1:4 is here"));
+	assert_eq!(window.hovered(), Some(main));
+	window.run(&format!("click {AT}"));
+	let tern = window.session.app();
+	tern.session.new_tab();
+	let focus = tern.session.focus_id();
+	assert_eq!(window.opened(), none, "a tab switch");
+	assert_eq!(window.session.app().session.focus_id(), focus, "the new tab keeps the focus");
+}
+
+#[test]
 fn a_bare_word_naming_a_file_opens_only_with_the_modifier() {
 	let mut window = Window::new("term-links-bare", LinkClick::Click);
 	window.show("notes.txt");

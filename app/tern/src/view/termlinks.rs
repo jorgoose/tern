@@ -81,14 +81,25 @@ use crate::{
 pub(in crate::view) fn install(app: &mut Tern) {
 	// Remote paths are asked of the Files service: its answers wake it.
 	app.subscribe(app.stage.root(), &[Capability::Termlinks, Capability::Files], poll);
+	// Whatever takes the event: typing goes where it was going, not into the
+	// file a click before it would open, and a second press makes a click a
+	// double click. Text can come without a key (dictation, an emoji picker),
+	// to a field (a terminal's) as `Input`, to an editor as `BeforeInput`.
+	let body = app.ui.body();
+	for kind in
+		[EventKind::KeyDown, EventKind::Input, EventKind::BeforeInput, EventKind::PointerDown]
+	{
+		app.ui.on_capture(body, kind, |doc, _| {
+			super::defer_tracked(doc, |app| {
+				app.links.armed.take_if(|open| open.plain);
+			});
+		});
+	}
 }
 
 /// How long a click on a path whose existence is still being checked waits
 /// to open it (ms).
 const ARM_MS: f64 = 800.0;
-/// How long after its release a click without the link modifier opens its
-/// path (ms): the second press of a double click comes within it.
-const CLICK_MS: f64 = 400.0;
 /// The underline's distance above the cell's bottom edge, in cell heights
 /// (just under the baseline at any font size).
 const UNDERLINE_LIFT: f32 = 0.18;
@@ -129,8 +140,11 @@ pub struct TermLinks {
 }
 
 struct PendingOpen {
-	/// When it may open: at once with the link modifier, else [`CLICK_MS`]
-	/// after the release (infinite until then).
+	/// Clicked without the link modifier: a key, typed text or another press
+	/// takes it back ([`install`]), as does its pane losing the focus.
+	plain:    bool,
+	/// When it may open: at once with the link modifier, else once no second
+	/// press can make the click a double click (infinite until the release).
 	from:     f64,
 	until:    f64,
 	pane:     u64,
@@ -387,11 +401,12 @@ fn aim(app: &mut Tern, over: Over, held: bool) {
 
 /// The pointer moved; `was`: the pane whose path it was on. Without the
 /// modifier no press of it asks afresh ([`set_held`]), so leaving a path
-/// does: a file written since is found when the pointer returns.
+/// asks again about what was missing: a file written since is found when the
+/// pointer returns.
 fn left(app: &mut Tern, was: Option<u64>) {
 	let links = &mut app.links;
 	if was.is_some() && links.target.pane.is_none() && !links.held && links.armed.is_none() {
-		links.exists.forget();
+		links.exists.forget_missing();
 	}
 }
 
@@ -454,11 +469,13 @@ impl PendingOpen {
 /// An existence answer arrived: a click that waited opens, and the
 /// underline follows.
 fn answered(app: &mut Tern) {
+	let now = app.ui.now;
 	if let Some(mut open) = app.links.armed.take()
-		&& app.ui.now <= open.until
+		&& now <= open.until
 		&& app.session.pane(open.pane).is_some()
+		&& !(open.plain && now >= open.from && app.session.focus_id() != Some(open.pane))
 	{
-		if app.ui.now >= open.from
+		if now >= open.from
 			&& let Some(kind) = open.resolve(&app.links.exists)
 		{
 			let Destination { file, line, col } = open.path;
@@ -476,10 +493,6 @@ fn answered(app: &mut Tern) {
 /// A press on pane `over.pane`'s body, on a path that exists: opens it with
 /// the link modifier, else leaves that to its [`release`].
 fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, clicks: u32) {
-	// Another press (a double click's second) takes back a click that still
-	// waits for it.
-	let now = app.ui.now;
-	app.links.armed.take_if(|open| now < open.from);
 	let held = link_mod(mods);
 	if button != PointerButton::Primary || !(held || over.plain) || clicks > 1 {
 		return;
@@ -511,8 +524,9 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 			.exists
 			.ask(file.host, &file.path, |_| app.files.stat(file));
 	}
-	let from = if held { now } else { f64::INFINITY };
+	let from = if held { app.ui.now } else { f64::INFINITY };
 	app.links.armed = Some(PendingOpen {
+		plain: !held,
 		from,
 		until: from + ARM_MS,
 		pane: over.pane,
@@ -523,9 +537,9 @@ fn press(app: &mut Tern, over: Over, button: PointerButton, mods: Modifiers, cli
 }
 
 /// The press ended (`kept`: as a click may): one on a path without the link
-/// modifier opens it [`CLICK_MS`] on, unless the press dragged a selection.
+/// modifier opens it once the time for a double click's second press is over,
+/// unless the press dragged a selection.
 fn release(app: &mut Tern, body: NodeId, kept: bool) {
-	let now = app.ui.now;
 	let Some(mut open) = app.links.armed.take_if(|open| open.from.is_infinite()) else {
 		return;
 	};
@@ -538,11 +552,14 @@ fn release(app: &mut Tern, body: NodeId, kept: bool) {
 	if !clicked {
 		return;
 	}
-	open.from = now + CLICK_MS;
+	// Counted from the release, not the press: a second press at the last
+	// moment still arrives first.
+	let wait = stencil_platform::double_click_time().as_secs_f64() * 1000.0;
+	open.from = app.ui.now + wait;
 	open.until = open.from + ARM_MS;
 	app.links.armed = Some(open);
 	app.ui
-		.after_for(body, CLICK_MS, |doc| super::defer_tracked(doc, answered));
+		.after_for(body, wait, |doc| super::defer_tracked(doc, answered));
 }
 
 /// Opens `file`, linked in pane `pane`, as ⌘-click does: a file in a file
@@ -1507,6 +1524,7 @@ mod tests {
 		};
 		let wide = locate(&mut target, &exists);
 		let mut click = PendingOpen {
+			plain:    false,
 			from:     0.0,
 			until:    1.0,
 			pane:     1,
