@@ -444,6 +444,19 @@ fn clear_starts_a_new_chat_when_the_agent_has_no_own() {
 }
 
 #[test]
+fn clear_with_more_text_goes_to_the_agent() {
+	for draft in ["/clear the build folder", "/clear\n\nA pasted explanation\nof two lines"] {
+		let (mut chat, _) = Chat::updated(None, Some(CHANGELOG));
+		chat.initialized();
+		chat.session("s1");
+		chat.submit(draft, Delivery::Interrupt);
+		assert_eq!(chat.prompted(1), [draft]);
+		assert_eq!(chat.sent(2), ["session/new", "session/prompt"]);
+		assert_eq!(chat.app.session.id, Some(acp::SessionId::new("s1")));
+	}
+}
+
+#[test]
 fn an_agent_keeps_its_own_clear() {
 	let (mut chat, _) = Chat::updated(None, Some(CHANGELOG));
 	chat.initialized();

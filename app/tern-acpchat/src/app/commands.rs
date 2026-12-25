@@ -130,7 +130,7 @@ impl App {
 				self.session.scope = overlay::Scope::Here;
 				self.fetch_sessions(None);
 			},
-			"new" | "clear" if name == "new" || !self.advertises("clear") => {
+			"new" | "clear" if name == "new" || arg.is_empty() && !self.advertises("clear") => {
 				if self.prompts.turn.is_some() {
 					self.cancel_turn(ui);
 				}
