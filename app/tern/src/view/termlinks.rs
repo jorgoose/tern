@@ -21,8 +21,8 @@
 //! mouse keep their clicks. It differs from a URL where paths stand in
 //! ordinary text: only an [`explicit`] or quoted path links (a word can name
 //! a file by chance), none does in the command being typed (a click places
-//! the caret there), and the click opens [`CLICK_MS`] after its release, so
-//! that a double click still selects the path.
+//! the caret there), and the click opens once a double click's time has
+//! passed since its release, so that a double click still selects the path.
 //!
 //! Paths resolve against the pane's directory (OSC 7) and `~` on the
 //! pane's host: a remote host's pane links that host's files, asking its

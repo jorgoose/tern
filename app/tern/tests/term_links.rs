@@ -71,7 +71,8 @@ impl Window {
 
 	/// The files open in blocks once every click had its time.
 	fn opened(&mut self) -> Vec<String> {
-		self.run("wait 1000");
+		let double_click = stencil_platform::double_click_time().as_millis();
+		self.run(&format!("wait {}", double_click + 600));
 		self.run("state").expect("a state")["file_blocks"]
 			.as_array()
 			.expect("the file blocks")
