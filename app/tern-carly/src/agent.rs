@@ -198,6 +198,8 @@ pub struct Agent {
 	active:       Instant,
 	/// The voice is on (or starting).
 	voice:        bool,
+	/// Why a voice call being stopped (`child.stopping`) failed, if it did.
+	voice_error:  Option<String>,
 	/// The voice's microphone and speaker are the window's
 	/// ([`Agent::voice_connect`]). Held until the call has ended, not only
 	/// been told to stop: a child replaced meanwhile must not restart it as a
@@ -234,6 +236,7 @@ impl Agent {
 			turn: 0,
 			active: Instant::now(),
 			voice: false,
+			voice_error: None,
 			voice_remote: false,
 			voice_quit: false,
 			voice_name: String::new(),
@@ -471,6 +474,7 @@ impl Agent {
 	/// Marks the voice ended; whether it was on.
 	fn voice_off(&mut self) -> bool {
 		self.voice_remote = false;
+		self.voice_error = None;
 		std::mem::take(&mut self.voice)
 	}
 
@@ -1002,25 +1006,23 @@ impl Agent {
 		}
 		if child.stopping.as_deref() == Some(id) {
 			child.stopping = None;
+			let pending_error = self.voice_error.take();
 			if ok {
 				self.voice_off();
 				// The user stopped the voice while it moved, or its media is the
 				// window's: it ends here, the session's `live_end` having gone
 				// unreported.
 				if self.voice_resume.is_none() {
-					self.events.push(Event::Voice(Voice::Ended(None)));
+					self.events.push(Event::Voice(Voice::Ended(pending_error)));
 				}
 			} else {
 				// No agent work is in flight; retire the failed bridge without
 				// silently reconnecting it. Queued prompts still use the new child.
 				self.voice_resume = None;
 				self.voice_off();
-				self
-					.events
-					.push(Event::Voice(Voice::Ended(Some(stencil_i18n::tr!(
-						"error.voice_restart",
-						error = error()
-					)))));
+				let why = pending_error
+					.unwrap_or_else(|| stencil_i18n::tr!("error.voice_restart", error = error()));
+				self.events.push(Event::Voice(Voice::Ended(Some(why))));
 			}
 			return;
 		}
@@ -1041,10 +1043,15 @@ impl Agent {
 						.events
 						.push(Event::Voice(Voice::Answer(answer.to_owned())));
 				} else {
-					child.process.send(&json!({ "type": "live_stop" }));
-					self.voice_off();
-					let error = (!self.voice_quit).then(|| "omp sent no SDP answer".into());
-					self.events.push(Event::Voice(Voice::Ended(error)));
+					// Wait for `live_stop` to settle before ending the call so its
+					// `live_end` is swallowed here and cannot end the next call.
+					self.next += 1;
+					let stop_id = format!("c{}", self.next);
+					child
+						.process
+						.send(&json!({ "id": stop_id, "type": "live_stop" }));
+					child.stopping = Some(stop_id);
+					self.voice_error = (!self.voice_quit).then(|| "omp sent no SDP answer".into());
 				}
 			} else if self.voice_off() {
 				let error = error();
@@ -2332,6 +2339,21 @@ done
 			assert!(matches!(voices(&events)[..], [Voice::Ended(Some(_))]), "{events:?}");
 			assert_eq!(log.matches(r#""type":"live_stop""#).count(), 1, "{log}");
 		}
+	}
+
+	#[test]
+	fn a_call_after_a_missing_answer_survives_the_old_live_end() {
+		let mut fake = Fake::new();
+		fake.carly.voice_connect("v=0 bad", "no-answer");
+		let events = fake.until(|agent, _| !agent.voice());
+		assert!(matches!(voices(&events)[..], [Voice::Ended(Some(_))]), "{events:?}");
+		// Starting the next call right away must stay connected: the old
+		// `live_stop`'s `live_end` was already swallowed while stopping.
+		fake.carly.voice_connect("v=0 good", "");
+		let events = fake.until(talking);
+		assert!(fake.carly.voice());
+		assert!(voices(&events).contains(&&Voice::Answer(String::from("v=0 answer"))), "{events:?}");
+		assert!(!voices(&events).iter().any(|v| matches!(v, Voice::Ended(_))), "{events:?}");
 	}
 
 	#[test]
