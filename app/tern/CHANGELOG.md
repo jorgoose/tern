@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Carly
+
+- Talk to a hosted Carly through this window's microphone and speaker when her host supports it
+
 ### Changed
 
 - Downloading a remote folder with many subfolders starts copying files sooner, especially on fast connections
@@ -5333,3 +5339,4 @@ versions (`src/changelog.rs`).
 - Added automatic updates with Check for updates and Restart to update
 - Added Stencil sign-in to unlock the beta, with Sign out of Stencil
 - Added moving Tern into the Applications folder on first launch on macOS
+
