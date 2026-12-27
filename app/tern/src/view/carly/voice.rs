@@ -13,15 +13,12 @@
 //! reports waits for the window's [`HostedVoice::poll`], numbered by call, so
 //! nothing a stopped call still says reaches the next one.
 
-use std::sync::{
-	Arc,
-	atomic::{AtomicBool, AtomicU32, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 
-use omp_voice::live::{LiveCallbacks, LiveOptions, LivePeerCore};
+use omp_voice::live::{LiveCallbacks, LivePeerCore};
 use stencil_thread::{Qos, Wake};
 
-use crate::live_audio::Media;
+use crate::live_audio::{Levels, Media};
 
 /// What a call's peer reports, each with the call's generation.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,36 +39,6 @@ impl PeerEvent {
 			| Self::AnswerFailed(generation, _)
 			| Self::PeerFailed(generation, _) => *generation,
 		}
-	}
-}
-
-/// A call's latest loudness, shared with its peer's callbacks: `f32` bits.
-#[derive(Default)]
-struct Levels {
-	/// The microphone's RMS (after its processing).
-	input:   AtomicU32,
-	/// The speaker's RMS.
-	output:  AtomicU32,
-	/// The call stopped: its peer has nothing more to report.
-	stopped: AtomicBool,
-}
-
-impl Levels {
-	/// Keeps the peer's latest report.
-	fn heard(&self, input: f64, output: f64) {
-		self
-			.input
-			.store((input as f32).to_bits(), Ordering::Relaxed);
-		self
-			.output
-			.store((output as f32).to_bits(), Ordering::Relaxed);
-	}
-
-	/// The louder of the two.
-	fn loudest(&self) -> f32 {
-		let input = f32::from_bits(self.input.load(Ordering::Relaxed));
-		let output = f32::from_bits(self.output.load(Ordering::Relaxed));
-		input.max(output)
 	}
 }
 
@@ -134,12 +101,7 @@ impl HostedVoice {
 		let levels = Arc::new(Levels::default());
 		let peer = Arc::new(LivePeerCore::new(
 			callbacks(generation, &levels, self.tx.clone(), wake.clone()),
-			LiveOptions {
-				audio_dump_dir: None,
-				input_device:   media.input.clone(),
-				output_device:  media.output.clone(),
-				processing:     media.processing,
-			},
+			media.options(),
 		));
 		self.call = Some(ActiveCall { generation, voice, peer: Arc::clone(&peer), levels });
 		(generation, peer)
@@ -183,7 +145,10 @@ impl HostedVoice {
 	/// The louder of microphone and speaker (RMS, 0–1); silence without a
 	/// call.
 	pub(super) fn level(&self) -> f32 {
-		self.call.as_ref().map_or(0.0, |call| call.levels.loudest())
+		self.call.as_ref().map_or(0.0, |call| {
+			let (input, output) = call.levels.take();
+			input.max(output)
+		})
 	}
 
 	/// The voice the call under way asked for (empty: the host's setting).

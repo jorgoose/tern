@@ -81,7 +81,7 @@ impl Media {
 	}
 
 	/// The peer's options.
-	fn options(&self) -> LiveOptions {
+	pub(crate) fn options(&self) -> LiveOptions {
 		LiveOptions {
 			audio_dump_dir: None,
 			input_device:   self.input.clone(),
@@ -115,19 +115,19 @@ struct Hosted {
 
 /// A call's levels between two reports: `f32` bits.
 #[derive(Default)]
-struct Levels {
+pub(crate) struct Levels {
 	/// The microphone's latest RMS (after its processing).
-	input:   AtomicU32,
+	input:              AtomicU32,
 	/// The speaker's latest RMS.
-	output:  AtomicU32,
+	output:             AtomicU32,
 	/// The call stopped: no more reports.
-	stopped: AtomicBool,
+	pub(crate) stopped: AtomicBool,
 }
 
 impl Levels {
 	/// The peer's latest report.
 	#[expect(clippy::cast_possible_truncation, reason = "levels in [0, 1]")]
-	fn heard(&self, input: f64, output: f64) {
+	pub(crate) fn heard(&self, input: f64, output: f64) {
 		self
 			.input
 			.store((input as f32).to_bits(), Ordering::Relaxed);
@@ -137,7 +137,7 @@ impl Levels {
 	}
 
 	/// The levels to report now.
-	fn take(&self) -> (f32, f32) {
+	pub(crate) fn take(&self) -> (f32, f32) {
 		let input = f32::from_bits(self.input.load(Ordering::Relaxed));
 		let output = f32::from_bits(self.output.load(Ordering::Relaxed));
 		(input, output)

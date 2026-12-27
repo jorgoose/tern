@@ -1626,8 +1626,10 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 			// Speech's RMS sits around 0.01–0.2: a square root spreads it over
 			// the orb's range.
 			let level = (input.max(output) * 4.0).sqrt().min(1.0);
-			app.carly.voice.level = level;
-			show_level(app, level);
+			if level != app.carly.voice.level {
+				app.carly.voice.level = level;
+				show_level(app, level);
+			}
 		},
 		Voice::Heard(text, last) => {
 			if !app
