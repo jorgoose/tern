@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Audio and video play in browser blocks and embedded pages on Linux with WebKitGTK
+
 ## 1.0.6
 
 ### Added
