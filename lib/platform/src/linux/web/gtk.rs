@@ -798,8 +798,8 @@ impl Engine {
 		let gtk = &self.gtk;
 		let data = (&raw const *self).cast_mut().cast();
 		// SAFETY: live widgets per the caller, whose reference keeps the view
-		// while it is in no container; the handler matches its signal and
-		// its data is the engine, which lives for the process; a realized
+		// while it is in no container; the handlers match their signals and
+		// only `on_leave` takes data (the static engine). A realized
 		// widget has a `GdkWindow`, and the root window is the display's.
 		unsafe {
 			// WebKit reads the monitor of the window the view enters.
@@ -815,10 +815,15 @@ impl Engine {
 			// of the display and logs criticals when WebKit asks for its
 			// monitor.
 			(gtk.gtk_widget_realize)(window);
-			(gtk.gdk_offscreen_window_set_embedder)(
-				(gtk.gtk_widget_get_window)(window),
-				(gtk.gdk_get_default_root_window)(),
-			);
+			let offscreen = (gtk.gtk_widget_get_window)(window);
+			let coords: glib::Callback =
+				std::mem::transmute(on_embedder_coords as unsafe extern "C" fn(_, _, _, _, _, _));
+			for signal in [c"to-embedder", c"from-embedder"] {
+				self
+					.glib
+					.connect(offscreen, signal, coords, std::ptr::null_mut(), None);
+			}
+			(gtk.gdk_offscreen_window_set_embedder)(offscreen, (gtk.gdk_get_default_root_window)());
 			(gtk.gtk_container_add)(window, view);
 		}
 	}
@@ -1707,6 +1712,23 @@ unsafe extern "C" fn on_leave(view: *mut c_void, _previous: *mut c_void, data: *
 	unsafe {
 		let gtk = &(*data.cast::<Engine>()).gtk;
 		(gtk.g_signal_stop_emission_by_name)(view, HIERARCHY_CHANGED.as_ptr());
+	}
+}
+
+/// GDK asks the offscreen window to translate points both ways once it
+/// has an embedder. Keep its own coordinates as root coordinates.
+unsafe extern "C" fn on_embedder_coords(
+	_window: *mut c_void,
+	x: f64,
+	y: f64,
+	out_x: *mut f64,
+	out_y: *mut f64,
+	_data: *mut c_void,
+) {
+	// SAFETY: both signals pass writable locations for the translated point.
+	unsafe {
+		*out_x = x;
+		*out_y = y;
 	}
 }
 
