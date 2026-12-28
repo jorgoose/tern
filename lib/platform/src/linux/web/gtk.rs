@@ -873,10 +873,6 @@ impl Engine {
 		};
 		// SAFETY: a new view of this engine, whose reference is handed over.
 		let view = unsafe { View::new(&self.webkit, &self.glib, raw, report, true, None) };
-		let world = glib::c_string(SCRIPT_WORLD);
-		let manager = view.content_manager();
-		self.register_handler(manager, webkit::MEDIA_HANDLER, Some(world.as_c_str()));
-		view.watch_media();
 		// SAFETY: plain GTK calls on new toplevels and the live view; the
 		// offscreen window keeps a reference to the view, the view one to
 		// its inspector; `Window` keeps `onscreen` until the view is gone;
