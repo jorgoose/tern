@@ -74,8 +74,11 @@ pub enum Request {
 	/// Start realtime voice over the window's own WebRTC offer: the window
 	/// owns the microphone and speaker, the host the signaling and Carly.
 	/// Answered [`Voice::Answer`](crate::event::Voice::Answer), or
-	/// [`Voice::Ended`](crate::event::Voice::Ended) when it fails.
+	/// [`Voice::CallEnded`](crate::event::Voice::CallEnded) when it fails.
 	VoiceConnect {
+		/// The window's name for the call, which its answer and end repeat. No
+		/// other window's call may share it: Carly can change hands meanwhile.
+		call:      String,
 		/// The window's SDP offer (never blank).
 		sdp_offer: String,
 		/// The voice's name (empty: the host's setting).
@@ -195,6 +198,7 @@ mod tests {
 			Request::SetHeartbeat(None),
 			Request::Schedule { seq: 2, ops: vec![schedule::Op::Remove(TaskId(3))] },
 			Request::VoiceConnect {
+				call:      String::from("c-1"),
 				sdp_offer: String::from("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"),
 				voice:     String::from("marin"),
 			},

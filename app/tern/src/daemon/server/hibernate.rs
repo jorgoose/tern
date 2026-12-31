@@ -54,6 +54,8 @@ const HOOK_GRACE: Duration = Duration::from_millis(500);
 /// Input addressed to the previous job must not reach its successor.
 const JOB_CHANGED: &str =
 	"Input rejected: the foreground job changed while the pane was going to sleep";
+/// Why resuming in the pane's original shell would be unsafe.
+const SHELL_CHANGED: &str = "its shell became another program";
 /// Why a sleeping pane whose shell stayed goes back to that shell.
 const KEPT_SHELL_BUSY: &str = "its kept shell runs another job";
 /// How long the resumed program gets to identify itself and draw.
@@ -884,6 +886,32 @@ fn screen_has_acp_session(screen: &Screen, expected: &str) -> bool {
 	screen_user_var(screen, ACP_SESSION_VAR).and_then(state::acp_session) == Some(expected)
 }
 
+/// Whether the live dock reports work that outlasts the foreground turn.
+fn has_background_jobs(surface: &Surface) -> bool {
+	if surface.state() != SurfaceState::Live {
+		return false;
+	}
+	let doc = surface.doc();
+	let Some(dock) = doc
+		.get("dock")
+		.filter(|n| n.parent() == Some(doc.root().id()))
+	else {
+		return false;
+	};
+	doc.children(dock)
+		.filter(|node| node.role() == Some("omp.hud.jobs"))
+		.flat_map(|jobs| doc.children(jobs))
+		.any(|row| {
+			// A producer may omit status: the job-lines protocol only lists active
+			// work.
+			row.role() == Some("omp.hud.job")
+				&& matches!(
+					row.prop("status").and_then(serde_json::Value::as_str),
+					None | Some("queued" | "running")
+				)
+		})
+}
+
 /// Positive proof that `pid` is still the original shell executable (not
 /// exited, PID-reused, or replaced via `exec`).
 fn is_same_shell(pid: Option<u32>, started: Option<u64>, program: &str) -> bool {
@@ -1137,6 +1165,7 @@ impl Daemon {
 			return Some("no such pane");
 		};
 		let surfaces = p.term.screen().surfaces();
+		let inline = surfaces.active_inline();
 		let blocked = [
 			(!p.sleep.is_awake(), "it sleeps or is changing"),
 			(p.window == QUICK_WINDOW, "it is in the quick terminal"),
@@ -1150,9 +1179,8 @@ impl Daemon {
 			(self.waits.iter().any(|w| w.pane == pane), "a script waits on it"),
 			(p.password_input(), "its program asks for a password"),
 			(
-				surfaces
-					.active_inline()
-					.and_then(|s| s.composer_draft())
+				inline
+					.and_then(Surface::composer_draft)
 					.is_some_and(|d| d.has_attachments),
 				"its composer holds attachments",
 			),
@@ -1193,7 +1221,15 @@ impl Daemon {
 				"its surface is suspended",
 			),
 		];
-		idle.iter().find(|(on, _)| *on).map(|&(_, reason)| reason)
+		idle
+			.iter()
+			.find(|(on, _)| *on)
+			.map(|&(_, reason)| reason)
+			.or_else(|| {
+				inline
+					.is_some_and(has_background_jobs)
+					.then_some("it runs background jobs")
+			})
 	}
 
 	/// Can this host verify the foreground job both before and after sleep?
@@ -1555,14 +1591,21 @@ impl Daemon {
 			p.term.set_surface_clock(clock);
 		}
 		let p = self.panes.get(&pane).ok_or("no such pane")?;
+		let interactive = interactive_shell(p);
+		let shell_kept = interactive && p.term.integrated();
+		let shell_pid = p.term.child_pid();
+		let shell_started = shell_kept
+			.then(|| shell_pid.and_then(process::started))
+			.flatten();
+		if shell_kept && !is_same_shell(shell_pid, shell_started, &p.program) {
+			return Err(SHELL_CHANGED.into());
+		}
 		let freezing = freeze(p.term.screen()).ok_or("its surface cannot be archived")?;
 		let meta = Self::cold_meta(p, recipe, &freezing);
 		let probe = Self::wake_state(pane, p, &meta, Bytes::new(), Bytes::new());
 		let launch = self
 			.launch_of(&probe)
 			.ok_or("its program cannot be started again")?;
-		let interactive = interactive_shell(p);
-		let shell_kept = interactive && p.term.integrated();
 		if shell_kept && kept_line(&p.program, &launch).is_none() {
 			return Err("its shell cannot resume this job in place".into());
 		}
@@ -1576,9 +1619,6 @@ impl Daemon {
 		let prompts_before = screen.prompt_starts();
 		let pushed_before = screen.lines_pushed();
 		let was_at_prompt = state::at_prompt(screen);
-		let shell_started = shell_kept
-			.then(|| p.term.child_pid().and_then(process::started))
-			.flatten();
 		let surfaces = screen.surfaces();
 		let surface = surfaces.live_id();
 		let told = surfaces
@@ -1597,10 +1637,15 @@ impl Daemon {
 		drop(freezing);
 		let p = self.panes.get_mut(&pane).expect("checkpointed pane");
 		let cooperative = told.is_some();
-		// Serialization can take time. Never send to a replacement job.
+		// Saving can take time. Recheck both the stop target and the shell
+		// that must accept the resume command before asking the job to leave.
 		if !job.alive() || foreground_group(&p.term) != Some(job.group) {
 			ColdSnapshot::remove(&path);
 			return Err("the foreground job changed while saving".into());
+		}
+		if shell_kept && !is_same_shell(p.term.child_pid(), shell_started, &p.program) {
+			ColdSnapshot::remove(&path);
+			return Err(SHELL_CHANGED.into());
 		}
 		if let Some(sf) = told {
 			let event = serde_json::json!({"ev": "hibernate", "sf": sf});
@@ -1702,7 +1747,7 @@ impl Daemon {
 						.is_some_and(|pid| process::same_alive(pid, h.shell_started))
 					{
 						// Leave the other program live.
-						self.cancel_sleep(pane, "its shell became another program");
+						self.cancel_sleep(pane, SHELL_CHANGED);
 						return;
 					}
 					h.shell_kept = false;

@@ -142,10 +142,23 @@ pub enum Voice {
 	Heard(String, bool),
 	/// What Carly is saying.
 	Said(String, bool),
-	/// The remote SDP answer for a `VoiceConnect` call.
-	Answer(String),
 	/// The voice stopped, with why when it failed.
 	Ended(Option<String>),
+	/// omp's answer to a window's
+	/// [`VoiceConnect`](crate::remote::Request::VoiceConnect).
+	Answer {
+		/// The window's name for the call.
+		call: String,
+		/// The SDP answer.
+		sdp:  String,
+	},
+	/// A window's call stopped.
+	CallEnded {
+		/// The window's name for the call.
+		call:  String,
+		/// Why, when it failed.
+		error: Option<String>,
+	},
 }
 
 /// Dictation into the host's field (`Agent::dictation_start`): omp's
@@ -244,7 +257,11 @@ mod tests {
 			Event::Voice(Voice::Levels(0.25, 0.5)),
 			Event::Voice(Voice::Heard(String::from("hello"), true)),
 			Event::Voice(Voice::Said(String::from("hi"), false)),
-			Event::Voice(Voice::Answer(String::from("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"))),
+			Event::Voice(Voice::Answer {
+				call: String::from("c-1"),
+				sdp:  String::from("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"),
+			}),
+			Event::Voice(Voice::CallEnded { call: String::from("c-1"), error: None }),
 			Event::Voice(Voice::Ended(Some(String::from("no microphone")))),
 			Event::Voice(Voice::Ended(None)),
 			Event::Dictation(Dictation::Phase(String::from("recording"))),

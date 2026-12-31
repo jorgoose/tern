@@ -110,11 +110,6 @@ const SPIN_TICKS: u8 = 12;
 /// How often a `send_input` wait is looked at between output.
 const WAIT_TICK: Duration = Duration::from_millis(150);
 
-/// How often the loudness of a hosted Carly's voice is looked at: as often
-/// as its peer measures it.
-#[cfg(desktop)]
-const LEVEL_TICK: Duration = Duration::from_millis(50);
-
 /// Carly in the window (a [`Tern`] field).
 #[derive(Default)]
 pub struct Carly {
@@ -1027,6 +1022,12 @@ pub fn bottom(app: &Tern) -> Option<f32> {
 	(r.h > 0.0).then_some(r.y + r.h)
 }
 
+/// Whether Carly can be asked: not on the demo computer, which runs no real
+/// agent for her to think with.
+pub fn offered(app: &Tern) -> bool {
+	!app.session.on_demo()
+}
+
 /// Opens Carly with the keys, or closes her when she has them (⌘ twice).
 pub fn toggle(app: &mut Tern) {
 	let held = app
@@ -1047,6 +1048,9 @@ pub fn toggle(app: &mut Tern) {
 /// gesture), and when that shows her (she was closed or only peeking),
 /// Settings › Carly › Start with voice turns the microphone on.
 pub fn summon(app: &mut Tern) {
+	if !offered(app) {
+		return;
+	}
 	// On the phone she lives at the Attention sheet's foot.
 	if super::phone::on(app) && !super::attention::holds_carly(app) {
 		super::attention::open(app, true);
@@ -1071,6 +1075,9 @@ pub fn summon(app: &mut Tern) {
 /// Opens Carly with the keys in her field, knowing the block the user is
 /// on.
 pub fn open(app: &mut Tern) {
+	if !offered(app) {
+		return;
+	}
 	app.carly.peek = false;
 	app.carly.peek_epoch = app.carly.peek_epoch.wrapping_add(1);
 	super::menus::close(app);
@@ -1137,6 +1144,9 @@ pub(super) const fn turns(app: &Tern) -> usize {
 
 /// Asks Carly `text` about pane `pane` from the phone's Attention sheet.
 pub(super) fn ask_about(app: &mut Tern, pane: u64, text: &str) {
+	if !offered(app) {
+		return;
+	}
 	reveal(app);
 	app.carly.target = Some(pane);
 	app.ui.set_input_value(app.carly.input(&app.ui), text);
@@ -1180,6 +1190,9 @@ pub fn close(app: &mut Tern) {
 
 /// Opens Carly and submits a question from a plugin's user-initiated handler.
 pub fn ask(app: &mut Tern, text: &str) {
+	if !offered(app) {
+		return;
+	}
 	if super::phone::on(app) && !super::attention::holds_carly(app) {
 		super::attention::open(app, false);
 	}
@@ -1303,6 +1316,9 @@ pub fn act(app: &mut Tern, pane: u64, payload: &str) {
 
 /// Starts a new conversation: Carly saves what matters first.
 pub fn new_conversation(app: &mut Tern) {
+	if !offered(app) {
+		return;
+	}
 	// Settle host calls before the engine queues its reset. Dropping a wait
 	// alone leaves omp's host-tool promise unresolved.
 	for (id, _) in app.carly.waits.drain(..) {
@@ -1660,14 +1676,14 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 			}
 		},
 		#[cfg(desktop)]
-		Voice::Answer(sdp) => {
+		Voice::Answer { sdp, .. } => {
 			let wake = app.service_wake(Capability::Carly);
 			app.carly.hosted_voice.accept_answer(sdp, wake);
 		},
-		// Only a window that sent an offer hears one.
+		// Only a window that made a call hears one.
 		#[cfg(not(desktop))]
-		Voice::Answer(_) => {},
-		Voice::Ended(error) => {
+		Voice::Answer { .. } => {},
+		Voice::Ended(error) | Voice::CallEnded { error, .. } => {
 			#[cfg(desktop)]
 			app.carly.hosted_voice.stop();
 			app.carly.voice = VoiceView::default();
@@ -1687,8 +1703,8 @@ fn apply_voice(app: &mut Tern, voice: Voice) {
 /// reach.
 #[cfg(desktop)]
 fn hang_up(app: &mut Tern, error: Option<String>) {
-	if let Some(brain) = &mut app.carly.brain {
-		brain.voice_stop();
+	if let Some(host) = app.carly.brain.as_mut().and_then(Brain::host_mut) {
+		host.voice_stop();
 	}
 	apply_voice(app, Voice::Ended(error));
 	sync(app);
@@ -1709,8 +1725,8 @@ fn poll_voice(app: &mut Tern) {
 		match event {
 			PeerEvent::OfferReady(_, Ok(sdp)) => {
 				let voice = app.carly.hosted_voice.voice().to_owned();
-				if let Some(brain) = &mut app.carly.brain {
-					brain.voice_connect(sdp, voice);
+				if let Some(host) = app.carly.brain.as_mut().and_then(Brain::host_mut) {
+					host.voice_connect(sdp, voice);
 				}
 			},
 			PeerEvent::OfferReady(_, Err(why))
@@ -1722,8 +1738,7 @@ fn poll_voice(app: &mut Tern) {
 			},
 		}
 	}
-	if app.carly.hosted_voice.is_active() && app.carly.voice.on {
-		let level = app.carly.hosted_voice.level();
+	if let Some(level) = app.carly.hosted_voice.changed_level() {
 		apply_voice(app, Voice::Levels(level, level));
 	}
 	if app.carly.pill(&app.ui).props.mic_hidden == talks {
@@ -2328,17 +2343,12 @@ fn schedule(app: &mut Tern) {
 	let lua = lua::deadline(app);
 	#[cfg(wasm)]
 	let lua: Option<Instant> = None;
-	#[cfg(desktop)]
-	let voice = app.carly.hosted_voice.is_active().then(|| now + LEVEL_TICK);
-	#[cfg(not(desktop))]
-	let voice: Option<Instant> = None;
 	let waits = app
 		.carly
 		.waits
 		.iter()
 		.map(|(_, w)| w.deadline().min(now + WAIT_TICK))
 		.chain(lua)
-		.chain(voice)
 		.min();
 	let background = tasks::due(app);
 	let waits = waits.into_iter().chain(background).min();

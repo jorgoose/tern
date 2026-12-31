@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use smallvec::SmallVec;
+
 use super::*;
 
 /// Drains the file service's events into the documents and hands landed
@@ -16,16 +18,13 @@ pub fn poll(app: &mut Tern) {
 	}
 	let events: Vec<FileEvent> = app.files.client.poll().collect();
 	let mut render = poll_io(app);
+	render |= editorconfig::land(&mut app.files);
+	render |= open_drafts(app);
 	if events.is_empty() && !render {
 		return;
 	}
-	for event in events {
-		if app.files.hold && held_back(&app.files, &event) {
-			app.files.held.push(event);
-			continue;
-		}
-		render |= apply(app, event, now);
-	}
+	render |= apply_batch(app, events, now);
+	render |= open_drafts(app);
 	// Loads that ended let the handles' waiting text and saves go.
 	render |= flush_handles(app);
 	// Saves that ended let a tab or session waiting on them close.
@@ -44,14 +43,64 @@ pub fn hold_loads(app: &mut Tern, hold: bool) {
 		return;
 	}
 	let now = app.ui.now;
-	let mut render = false;
-	for event in std::mem::take(&mut app.files.held) {
-		render |= apply(app, event, now);
-	}
+	let events = std::mem::take(&mut app.files.held);
+	let mut render = apply_batch(app, events, now);
 	render |= flush_handles(app);
 	if render {
 		app.render();
 	}
+}
+
+/// Applies the batch before recording checkpoints: the client has already
+/// advanced to the last hub revision in it.
+fn apply_batch(app: &mut Tern, events: Vec<FileEvent>, now: f64) -> bool {
+	let mut observed = SmallVec::<[u64; 4]>::new();
+	let mut render = false;
+	for event in events {
+		if app.files.hold && held_back(&app.files, &event) {
+			app.files.held.push(event);
+			continue;
+		}
+		match &event {
+			FileEvent::Loaded { doc }
+			| FileEvent::Meta { doc, first: false, .. }
+			| FileEvent::Edited { doc, .. }
+			| FileEvent::Saved { doc, .. }
+			| FileEvent::Changed { doc, .. }
+			| FileEvent::SaveFailed { doc, .. } => observed.push(*doc),
+			_ => {},
+		}
+		render |= apply(app, event, now);
+	}
+	observed.sort_unstable();
+	observed.dedup();
+	for doc in observed {
+		let dirty = app.files.client.dirty(doc);
+		let observed_dirty = observe_text(&mut app.files, doc);
+		if dirty != observed_dirty {
+			mark_dirty(app, doc, observed_dirty);
+			render = true;
+		}
+		if !observed_dirty && let Some(d) = app.files.doc_mut(doc) {
+			d.edited = false;
+			d.auto_at = None;
+		}
+	}
+	render
+}
+
+/// Shares the window's text with the client, not a second editable copy.
+pub(super) fn observe_text(files: &mut Files, doc: u64) -> bool {
+	let Files { client, docs, doc_index, .. } = files;
+	let text = doc_index.get(&doc).and_then(|&i| {
+		let d = &docs[i];
+		(d.load == Load::Ready && d.bar == Bar::None && d.saving.is_none() && d.savers.is_empty())
+			.then_some(d.text.as_ref())
+			.flatten()
+			.map(|text| text.borrow())
+	});
+	client.observe_text(doc, text.as_ref().map(|text| &text.text));
+	client.dirty(doc)
 }
 
 /// Whether `event` waits while loads are held: what reaches a document
@@ -118,16 +167,31 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 				d.load = Load::Loading { done: 0, total: size };
 			} else if let Some(text) = &d.text {
 				let mut text = text.borrow_mut();
+				text.meta.path = meta.path;
 				text.meta.stored = meta.text;
 				text.meta.lossy = meta.lossy;
 				text.meta.read_only.clone_from(&d.read_only);
 				text.meta.size = size;
 			}
-			if clean {
+			if !first {
 				let dirty = app.files.client.dirty(doc);
 				mark_dirty(app, doc, dirty);
 			}
 			true
+		},
+		FileEvent::Moved { doc, to } => doc_moved(app, doc, &to),
+		FileEvent::Uncarried { error } => {
+			app.session.out.toast(crate::session::Toast {
+				level: stencil_kit::ToastLevel::Error,
+				text:  stencil_i18n::tr!("files_carly.file_phone.couldn_t_save").into_owned(),
+				sub:   error.to_string(),
+				pane:  None,
+			});
+			true
+		},
+		FileEvent::Draft { host, text } => {
+			app.files.drafts.push((host, text));
+			false
 		},
 		FileEvent::Chunk { doc, offset, text, done, total } => {
 			let Some(d) = app.files.doc_mut(doc) else {
@@ -194,6 +258,7 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			if let Some(mine) = mine {
 				reopened(app, doc, mine, now);
 			}
+			settle(app, doc, now);
 			wiki::loaded(app, doc, now);
 			true
 		},
@@ -202,17 +267,18 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			// one let go while the link was down): the fresh text follows as
 			// chunks over this window's, kept until it has loaded.
 			if let Some(d) = app.files.doc_mut(doc) {
+				let mut kept = None;
 				if d.mine.is_none()
 					&& let Some(text) = &d.text
 				{
-					d.mine = Some(Mine {
-						text: text.borrow().text.snapshot(),
-						dirty,
-						disk: d.disk,
-						conflict: d.bar == Bar::Conflict,
-					});
+					let text = text.borrow().text.snapshot();
+					kept = Some(text.snapshot());
+					d.mine = Some(Mine { text, dirty, disk: d.disk, conflict: d.bar == Bar::Conflict });
 				}
 				d.disk_seq += 1;
+				if let Some(text) = kept {
+					app.files.client.keep(doc, text);
+				}
 			}
 			apply(app, FileEvent::Meta { doc, meta, version, size, first: false }, now)
 		},
@@ -503,12 +569,21 @@ pub(super) fn apply(app: &mut Tern, event: FileEvent, now: f64) -> bool {
 			cancel_close(app, doc);
 			true
 		},
-		FileEvent::Changed { doc, kind: wire::DiskChange::Binary, .. } => {
+		FileEvent::Changed { doc, kind: wire::DiskChange::Binary, clean, .. } => {
 			// The hub let go of the text: the blocks start over on the file
 			// as a binary opens (an image decodes, the rest shows as hex).
-			let Some(file) = app.files.doc_mut(doc).map(|d| d.file.clone()) else {
+			let Some((file, text)) = app
+				.files
+				.doc_mut(doc)
+				.map(|d| (d.file.clone(), d.text.clone()))
+			else {
 				return false;
 			};
+			if !clean && let Some(text) = text {
+				// A change was on its way: no buffer has it, a note keeps it.
+				let text = text.borrow().text.snapshot();
+				app.files.drafts.push((file.host, text));
+			}
 			tracing::debug!(id = doc, path = %file.path.display(), "file turned binary");
 			app.session.reset_file(&file);
 			app.files.reopen(doc);

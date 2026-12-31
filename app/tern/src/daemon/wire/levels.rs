@@ -220,7 +220,18 @@ use super::*;
 /// 100: direct native local clients mark their hello (`Hello.native`) and on
 /// Linux report their allowlisted graphical-session environment for panes they
 /// start ([`Request::SessionEnv`], [`SESSION_ENV_LEVEL`]).
-/// 101: hosted Carly takes realtime voice calls whose microphone and
+/// 101: the file hub takes back a note's text a window still held when the
+/// hub before went away without writing it
+/// (`crate::files::wire::Request::Recover`, [`RECOVER_LEVEL`]).
+/// 102: windows tell the file hub what they renamed, and its buffers follow
+/// (`crate::files::wire::Request::Moved`, [`MOVED_LEVEL`]).
+/// 103: a live screen carries the chunked message its program is in the
+/// middle of ([`SURFACE_CHUNKS_LEVEL`]).
+/// 104: git sessions name the github.com repository of a directory's
+/// checkout (`daemon::git::GitRequest::GitHub`, [`GITHUB_REPO_LEVEL`]).
+/// 105: git sessions name the remotes of directories' checkouts
+/// (`daemon::git::GitRequest::Remotes`, [`GIT_REMOTES_LEVEL`]).
+/// 106: hosted Carly takes realtime voice calls whose microphone and
 /// speaker are the window's (`tern_carly::remote::Request::VoiceConnect`,
 /// [`CARLY_VOICE_LEVEL`]).
 ///
@@ -229,7 +240,7 @@ use super::*;
 /// each other, skipping what they do not know (the compatibility notes in
 /// `proto/daemon.proto`), and a window compares the daemon's to tell the
 /// user it is behind.
-pub const VERSION: u32 = 101;
+pub const VERSION: u32 = 106;
 
 /// The first level whose daemons connect a hosted Carly's realtime voice to
 /// a window's own microphone and speaker
@@ -237,7 +248,34 @@ pub const VERSION: u32 = 101;
 ///
 /// An older one drops the request as malformed, so a window offers the
 /// voice only on daemons from here on.
-pub const CARLY_VOICE_LEVEL: u32 = 101;
+pub const CARLY_VOICE_LEVEL: u32 = 106;
+
+/// The first level whose daemons name the remotes of directories' checkouts
+/// (`daemon::git::GitRequest::Remotes`).
+///
+/// An older one drops the ask unanswered, so windows send it none.
+pub const GIT_REMOTES_LEVEL: u32 = 105;
+
+/// The first level whose daemons name the github.com repository of a
+/// directory's checkout (`daemon::git::GitRequest::GitHub`).
+///
+/// An older one drops the ask unanswered, so windows send it none.
+pub const GITHUB_REPO_LEVEL: u32 = 104;
+
+/// The first level whose daemons send a live screen with the chunked surface
+/// message it half received.
+///
+/// A phone asks for whole screens over and over, as its chats show, only of
+/// these: an older one's, taken between two chunks, would lose that frame.
+pub const SURFACE_CHUNKS_LEVEL: u32 = 103;
+
+/// The first level whose daemons have open files follow a rename
+/// (`crate::files::wire::Request::Moved`). An older one is told nothing.
+pub const MOVED_LEVEL: u32 = 102;
+
+/// The first level whose daemons weigh a note's text a window gives back
+/// against the note's file (`crate::files::wire::Request::Recover`).
+pub const RECOVER_LEVEL: u32 = 101;
 
 /// The first level whose daemons take a local Linux client's allowlisted
 /// graphical-session environment for panes it starts

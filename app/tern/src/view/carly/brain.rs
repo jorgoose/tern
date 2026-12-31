@@ -45,6 +45,7 @@ pub(crate) fn reattach(app: &mut crate::view::Tern, host: HostId, client: &Clien
 		&& let Some(session) = &mut brain.session
 	{
 		session.reattach(client);
+		brain.opened = false;
 	}
 }
 
@@ -82,20 +83,18 @@ pub enum Notice {
 	Failed(String, String),
 }
 
-/// This window's realtime voice call as her host has it.
-///
-/// The host reports one [`Voice::Ended`] per call it was asked for, so the
-/// end of a call this window stopped never passes for the next one's.
+/// This window's realtime voice call as her host has it, by the name the
+/// window gave it.
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Call {
 	/// None.
 	#[default]
 	Off,
 	/// Asked for, or running.
-	On,
-	/// Told to stop, its end not heard yet; the next call's SDP offer and
-	/// voice go out then.
-	Ending(Option<(String, String)>),
+	On(String),
+	/// Told to stop. The host reports its end once it can take another; the
+	/// next call's SDP offer and voice go out then.
+	Ending(String, Option<(String, String)>),
 }
 
 impl Notice {
@@ -163,6 +162,11 @@ pub struct HostBrain {
 	schedule:  Option<Snapshot>,
 	/// This window's realtime voice on the host.
 	call:      Call,
+	/// The calls this window named.
+	calls:     u64,
+	/// Her host answered this connection's open: until it does, one made
+	/// after the link came back can still turn out to be another window's.
+	opened:    bool,
 }
 
 impl Brain {
@@ -271,27 +275,6 @@ impl Brain {
 		}
 	}
 
-	/// Starts her realtime voice over this window's WebRTC offer `sdp_offer`,
-	/// as `voice` (empty: her machine's setting); she answers
-	/// [`Voice::Answer`], or [`Voice::Ended`] when it fails.
-	pub fn voice_connect(&mut self, sdp_offer: String, voice: String) {
-		match self {
-			#[cfg(desktop)]
-			Self::Local(agent) => agent.voice_connect(&sdp_offer, &voice),
-			Self::Host(host) => host.voice_connect(sdp_offer, voice),
-		}
-	}
-
-	/// Stops her realtime voice. An in-process Carly reports its end
-	/// ([`Voice::Ended`]); a hosted one's is over for this window at once.
-	pub fn voice_stop(&mut self) {
-		match self {
-			#[cfg(desktop)]
-			Self::Local(agent) => agent.voice_stop(),
-			Self::Host(host) => host.voice_stop(),
-		}
-	}
-
 	/// What she said since the last call.
 	pub fn poll(&mut self, now: Instant) -> Vec<Event> {
 		match self {
@@ -377,6 +360,8 @@ impl HostBrain {
 			next_seq: 1,
 			schedule: None,
 			call: Call::Off,
+			calls: 0,
+			opened: false,
 		}
 	}
 
@@ -404,6 +389,7 @@ impl HostBrain {
 					session.agent(Request::Open(open));
 					self.session = Some(session);
 					self.held = false;
+					self.opened = false;
 					self.notice = Some(Notice::Connecting(self.name.clone()));
 				}
 			},
@@ -456,6 +442,7 @@ impl HostBrain {
 	/// outlive the link: the host ends it with the connection.
 	pub fn can_voice(&self, session: &Session) -> bool {
 		self.held
+			&& self.opened
 			&& self
 				.home
 				.and_then(|id| session.host(id))
@@ -551,55 +538,63 @@ impl HostBrain {
 		true
 	}
 
-	/// Asks her host to connect the voice, once the last call there ended.
-	fn voice_connect(&mut self, sdp_offer: String, voice: String) {
-		if let Call::Ending(next) = &mut self.call {
+	/// Starts her realtime voice over this window's WebRTC offer `sdp_offer`,
+	/// as `voice` (empty: her host's setting), once the last call there ended.
+	/// Her host answers [`Voice::Answer`], or [`Voice::CallEnded`] when it
+	/// fails.
+	pub fn voice_connect(&mut self, sdp_offer: String, voice: String) {
+		if let Call::Ending(_, next) = &mut self.call {
 			*next = Some((sdp_offer, voice));
 			return;
 		}
-		self.call = Call::On;
-		self.send(Request::VoiceConnect { sdp_offer, voice });
+		let Some(session) = &self.session else {
+			return;
+		};
+		self.calls += 1;
+		let call = format!("{:x}-{}", session.nonce(), self.calls);
+		self.call = Call::On(call.clone());
+		self.send(Request::VoiceConnect { call, sdp_offer, voice });
 	}
 
-	/// Stops the call on her host, or forgets the one waiting to start.
-	fn voice_stop(&mut self) {
-		match &mut self.call {
+	/// Stops the call on her host, or forgets the one waiting to start. It is
+	/// over for this window at once.
+	pub fn voice_stop(&mut self) {
+		match std::mem::take(&mut self.call) {
 			Call::Off => {},
-			Call::On => {
-				self.call = Call::Ending(None);
+			Call::On(call) => {
+				self.call = Call::Ending(call, None);
 				self.send(Request::VoiceStop);
 			},
-			Call::Ending(next) => *next = None,
+			Call::Ending(call, _) => self.call = Call::Ending(call, None),
 		}
 	}
 
 	/// Her host's `voice` news, as far as it is about the call this window
 	/// has: whether the window hears it.
 	fn hears(&mut self, voice: &Voice) -> bool {
-		match (voice, std::mem::take(&mut self.call)) {
-			(Voice::Ended(_), Call::On) => true,
-			(Voice::Ended(_), Call::Off | Call::Ending(None)) => false,
-			(Voice::Ended(_), Call::Ending(Some((sdp_offer, voice)))) => {
-				self.voice_connect(sdp_offer, voice);
-				false
+		match voice {
+			Voice::CallEnded { call, .. } => match std::mem::take(&mut self.call) {
+				Call::On(on) if on == *call => true,
+				Call::Ending(ending, next) if ending == *call => {
+					if let Some((sdp_offer, voice)) = next {
+						self.voice_connect(sdp_offer, voice);
+					}
+					false
+				},
+				other => {
+					self.call = other;
+					false
+				},
 			},
-			// The host connected a call this window has given up.
-			(Voice::Answer(_), Call::Off) => {
-				self.call = Call::Ending(None);
-				self.send(Request::VoiceStop);
-				false
-			},
-			(_, call) => {
-				self.call = call;
-				self.call == Call::On
-			},
+			Voice::Answer { call, .. } => matches!(&self.call, Call::On(on) if on == call),
+			_ => matches!(self.call, Call::On(_)),
 		}
 	}
 
 	/// The host ended this window's call with its hold on her or with the
 	/// connection: so does the window.
 	fn hang_up(&mut self) {
-		if !matches!(std::mem::take(&mut self.call), Call::Off | Call::Ending(None)) {
+		if !matches!(std::mem::take(&mut self.call), Call::Off | Call::Ending(_, None)) {
 			self.events.push(Event::Voice(Voice::Ended(None)));
 		}
 	}
@@ -656,6 +651,7 @@ impl HostBrain {
 				self.workspace = Some(workspace);
 				self.state = state;
 				self.held = true;
+				self.opened = true;
 				self.take_next = false;
 				self.notice = None;
 			},

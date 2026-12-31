@@ -473,11 +473,11 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		return;
 	};
 	let what = match (target, targets.len()) {
-		(guard::Target::Pane(_), 1) => String::from("block"),
+		(guard::Target::Pane(_) | guard::Target::PaneThenWindow(_), 1) => String::from("block"),
 		(guard::Target::Tab(_), 1) => String::from("tab"),
 		(guard::Target::Space(_), 1) => String::from("session"),
 		(guard::Target::Window, _) => String::from("window"),
-		(guard::Target::Pane(_), n) => format!("{n} blocks"),
+		(guard::Target::Pane(_) | guard::Target::PaneThenWindow(_), n) => format!("{n} blocks"),
 		(guard::Target::Tab(_), n) => format!("{n} tabs"),
 		(guard::Target::Space(_), n) => format!("{n} sessions"),
 	};
@@ -928,6 +928,11 @@ impl From<MessageBox> for Question {
 	}
 }
 
+/// Whether a question of [`message_box_once`] is open in window `app`.
+pub fn any_open(app: &Tern) -> bool {
+	!app.asks.once.is_empty()
+}
+
 /// Asks `question` about `blocks` (none: about the window) unless the same
 /// one about them is open. Returns whether it opened one.
 ///
@@ -1145,7 +1150,7 @@ fn answer(app: &mut Tern, ask: Ask, result: &DialogResult) {
 			super::procs::confirmed(app, host, targets, signal);
 		},
 		Ask::Limit { tab, limits } if button == 0 => app.session.limit_tab(tab, limits),
-		Ask::QuitTern if button == 0 => app.quit = true,
+		Ask::QuitTern if button == 0 => super::windows::quit::confirmed(app),
 		Ask::ClearWebData(profile) if button == 0 => app.ui.clear_web_data(&profile),
 		Ask::DeleteProfile(name) if button == 0 => super::webdata::delete_profile(app, &name),
 		#[cfg(desktop)]
@@ -1336,6 +1341,7 @@ mod tests {
 		press(&mut app, stencil_ui::Key::Escape, false);
 		assert_eq!(questions(&app), 0);
 		assert!(app.session.pane(pane).is_some_and(Pane::runs_program), "Esc keeps it");
+		assert!(!app.close_window, "Esc keeps the window too");
 
 		Command::ClosePane.run(&mut app);
 		app.render();
@@ -1348,6 +1354,7 @@ mod tests {
 		press(&mut app, stencil_ui::Key::Enter, false);
 		assert_eq!(questions(&app), 0);
 		assert!(app.session.pane(pane).is_none(), "Close ends it");
+		assert_eq!(app.close_window, cfg!(desktop), "one confirmation covers the entire close");
 	}
 
 	/// Closing one of several windows says that its programs run on while

@@ -112,6 +112,11 @@ pub struct OmpSession {
 }
 
 impl OmpSession {
+	/// The window's client nonce ([`Client::nonce`]).
+	pub fn nonce(&self) -> u128 {
+		super::client_nonce()
+	}
+
 	/// POSTs `body` to `path` (`/v1/chat/completions`) of the host's omp
 	/// gateway; [`Self::drain`] gives the answer under `ticket`.
 	pub fn post(&self, ticket: u64, path: &str, body: &serde_json::Value, timeout: Duration) {

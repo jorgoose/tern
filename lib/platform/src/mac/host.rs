@@ -762,8 +762,8 @@ impl Host {
 	/// Shows `path` selected in the file manager (Electron
 	/// `shell.showItemInFolder`).
 	///
-	/// macOS: `NSWorkspace activateFileViewerSelectingURLs:`; fails when the
-	/// path does not exist.
+	/// macOS: `open -R`; fails when the path does not exist. Waits for Finder:
+	/// a worker reveals through [`OpenTarget`](crate::OpenTarget) instead.
 	pub fn reveal_path(&mut self, path: &Path) -> Result<(), HostError> {
 		shell::reveal_path(path)
 	}
@@ -1013,9 +1013,25 @@ impl Host {
 			.start_drag(data, image.map(|(image, at)| (image, at.as_dvec2())), allowed);
 	}
 
-	/// Terminates the application after the current callback returns.
+	/// Terminates the application after the current callback returns: also
+	/// the yes to [`Event::QuitRequested`](crate::Event::QuitRequested). It
+	/// holds though this window closes meanwhile.
 	pub fn quit(&mut self) {
-		self.view.defer(Deferred::Quit);
+		self.answer_quit(window::terminate);
+	}
+
+	/// The no to an [`Event::QuitRequested`](crate::Event::QuitRequested)
+	/// the app consumed: a logout, restart or shutdown waiting for it stops.
+	/// It holds though this window closes meanwhile.
+	pub fn cancel_quit(&mut self) {
+		self.answer_quit(window::cancel_quit);
+	}
+
+	/// Runs `answer` after the current callback returns, whatever becomes of
+	/// this window: the system waits for the app, not for a window.
+	fn answer_quit(&self, answer: fn(MainThreadMarker)) {
+		let command = QueuedCommand(CommandTarget::App(self.view.mtm(), answer));
+		crate::window_commands::submit(command);
 	}
 
 	/// Brings the app to the front from wherever the user is (a global
@@ -1448,6 +1464,12 @@ impl Host {
 		true
 	}
 
+	/// Always `true`: a web view is made at once.
+	#[cfg(feature = "webview")]
+	pub const fn webviews_ready(&self) -> bool {
+		true
+	}
+
 	/// Whether a web view can show transformed
 	/// ([`WebViewLook::transform`]): yes, through its container's layer
 	/// transform.
@@ -1479,6 +1501,16 @@ impl Host {
 	#[cfg(feature = "webview")]
 	pub fn webview_in_scene(&self, id: crate::WebViewId) -> bool {
 		self.wpe.has(id)
+	}
+
+	/// Whether web view `id`'s page stops being presented while it is kept
+	/// live out of sight ([`WebViewLook::offstage`](crate::WebViewLook::offstage)),
+	/// so that it must leave that state as soon as nothing keeps it live. An
+	/// `ABHost`'s pages do; one an engine draws in the app's process, and
+	/// `WKWebView`'s, draw on, muted until they show.
+	#[cfg(feature = "webview")]
+	pub fn webview_suspends(&self, id: crate::WebViewId) -> bool {
+		self.wpe.hosted(id)
 	}
 
 	/// The timestamp of the input event being delivered (seconds on
@@ -1536,6 +1568,8 @@ enum Mutation {
 enum CommandTarget {
 	View(Retained<StencilView>, Deferred),
 	Window(Window, Mutation),
+	/// For the whole app: no window has to be open for it.
+	App(MainThreadMarker, fn(MainThreadMarker)),
 }
 
 pub(crate) struct QueuedCommand(CommandTarget);
@@ -1574,6 +1608,7 @@ impl QueuedCommand {
 				},
 			},
 			CommandTarget::Window(..) => {},
+			CommandTarget::App(mtm, action) => action(mtm),
 		}
 	}
 }

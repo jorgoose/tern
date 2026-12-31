@@ -13,12 +13,15 @@
 //! reports waits for the window's [`HostedVoice::poll`], numbered by call, so
 //! nothing a stopped call still says reaches the next one.
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+	Arc,
+	atomic::{AtomicBool, AtomicU32, Ordering},
+};
 
 use omp_voice::live::{LiveCallbacks, LivePeerCore};
 use stencil_thread::{Qos, Wake};
 
-use crate::live_audio::{Levels, Media};
+use crate::live_audio::Media;
 
 /// What a call's peer reports, each with the call's generation.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +45,44 @@ impl PeerEvent {
 	}
 }
 
+/// The loudness steps between silence and full scale: finer ones don't show
+/// on the orb.
+const LEVEL_STEPS: f32 = 128.0;
+
+/// A call's loudness, for the window to show once it changed.
+#[derive(Default)]
+struct Level {
+	/// The latest, in [`LEVEL_STEPS`] of the RMS's square root (as the orb
+	/// spreads it).
+	steps:   AtomicU32,
+	/// The window has not shown it yet.
+	changed: AtomicBool,
+	/// The call stopped: no more reports.
+	stopped: AtomicBool,
+}
+
+impl Level {
+	/// The peer's latest microphone and speaker RMS (0–1): whether the window
+	/// must be woken for it.
+	#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a level in [0, 1]")]
+	fn heard(&self, input: f64, output: f64) -> bool {
+		let loudness = (input.max(output) as f32).clamp(0.0, 1.0).sqrt();
+		let steps = (loudness * LEVEL_STEPS).round() as u32;
+		self.steps.swap(steps, Ordering::Relaxed) != steps
+			&& !self.stopped.load(Ordering::Relaxed)
+			&& !self.changed.swap(true, Ordering::AcqRel)
+	}
+
+	/// The loudness (RMS, 0–1) since the last look, if it changed.
+	#[expect(clippy::cast_precision_loss, reason = "at most LEVEL_STEPS")]
+	fn take(&self) -> Option<f32> {
+		self.changed.swap(false, Ordering::AcqRel).then(|| {
+			let loudness = self.steps.load(Ordering::Relaxed) as f32 / LEVEL_STEPS;
+			loudness * loudness
+		})
+	}
+}
+
 /// The call under way.
 struct ActiveCall {
 	/// Which call it is: its events carry it.
@@ -51,7 +92,7 @@ struct ActiveCall {
 	/// The WebRTC peer: the microphone and speaker are its own.
 	peer:       Arc<LivePeerCore>,
 	/// How loud it is.
-	levels:     Arc<Levels>,
+	level:      Arc<Level>,
 }
 
 /// The realtime voice this window hosts the media of, one call at a time.
@@ -98,12 +139,12 @@ impl HostedVoice {
 	fn open(&mut self, media: &Media, voice: String, wake: &Wake) -> (u64, Arc<LivePeerCore>) {
 		self.stop();
 		let generation = self.generation;
-		let levels = Arc::new(Levels::default());
+		let level = Arc::new(Level::default());
 		let peer = Arc::new(LivePeerCore::new(
-			callbacks(generation, &levels, self.tx.clone(), wake.clone()),
+			callbacks(generation, &level, self.tx.clone(), wake.clone()),
 			media.options(),
 		));
-		self.call = Some(ActiveCall { generation, voice, peer: Arc::clone(&peer), levels });
+		self.call = Some(ActiveCall { generation, voice, peer: Arc::clone(&peer), level });
 		(generation, peer)
 	}
 
@@ -127,7 +168,7 @@ impl HostedVoice {
 	pub(super) fn stop(&mut self) {
 		self.generation += 1;
 		if let Some(call) = self.call.take() {
-			call.levels.stopped.store(true, Ordering::Relaxed);
+			call.level.stopped.store(true, Ordering::Relaxed);
 			stencil_os::io(Qos::Interactive).spawn(async move { call.peer.close().await });
 		}
 	}
@@ -142,13 +183,9 @@ impl HostedVoice {
 			.collect()
 	}
 
-	/// The louder of microphone and speaker (RMS, 0–1); silence without a
-	/// call.
-	pub(super) fn level(&self) -> f32 {
-		self.call.as_ref().map_or(0.0, |call| {
-			let (input, output) = call.levels.take();
-			input.max(output)
-		})
+	/// The louder of microphone and speaker (RMS, 0–1), once it changed.
+	pub(super) fn changed_level(&self) -> Option<f32> {
+		self.call.as_ref()?.level.take()
 	}
 
 	/// The voice the call under way asked for (empty: the host's setting).
@@ -162,19 +199,24 @@ impl HostedVoice {
 	}
 }
 
-/// What call `generation`'s peer calls: its loudness goes to `levels`, a
-/// failure to `tx`, waking `wake`. Its data channel is omp's to read.
+/// What call `generation`'s peer calls: its loudness goes to `level`, a
+/// failure to `tx`, both waking `wake`. Its data channel is omp's to read.
 fn callbacks(
 	generation: u64,
-	levels: &Arc<Levels>,
+	level: &Arc<Level>,
 	tx: flume::Sender<PeerEvent>,
 	wake: Wake,
 ) -> LiveCallbacks {
-	let heard = Arc::clone(levels);
-	let call = Arc::clone(levels);
+	let heard = Arc::clone(level);
+	let call = Arc::clone(level);
+	let louder = wake.clone();
 	LiveCallbacks {
 		event:   Box::new(|_| {}),
-		levels:  Box::new(move |input, output| heard.heard(input, output)),
+		levels:  Box::new(move |input, output| {
+			if heard.heard(input, output) {
+				louder.wake();
+			}
+		}),
 		failure: Box::new(move |why| {
 			if call.stopped.load(Ordering::Relaxed) {
 				return;
@@ -231,15 +273,21 @@ mod tests {
 	}
 
 	#[test]
-	fn the_level_is_the_louder_side_and_ends_with_the_call() {
+	fn the_louder_side_wakes_the_window_once_per_change() {
 		let mut voice = HostedVoice::default();
 		voice.open(&media(), String::new(), &Wake::Noop);
-		let levels = Arc::clone(&voice.call.as_ref().expect("a call").levels);
-		levels.heard(0.25, 0.5);
-		assert_eq!(voice.level(), 0.5);
-		levels.heard(0.75, 0.5);
-		assert_eq!(voice.level(), 0.75);
+		let level = Arc::clone(&voice.call.as_ref().expect("a call").level);
+		// Silence, as while the microphone's permission is asked for.
+		assert!(!level.heard(0.0, 0.0));
+		assert_eq!(voice.changed_level(), None);
+		assert!(level.heard(0.25, 0.0625));
+		// Not shown yet: one wake carries the latest.
+		assert!(!level.heard(0.25, 0.5625));
+		assert_eq!(voice.changed_level(), Some(0.5625));
+		assert!(!level.heard(0.5625, 0.0));
+		assert_eq!(voice.changed_level(), None);
 		voice.stop();
-		assert_eq!(voice.level(), 0.0);
+		assert!(!level.heard(0.25, 0.25));
+		assert_eq!(voice.changed_level(), None);
 	}
 }

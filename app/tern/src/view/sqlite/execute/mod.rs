@@ -44,8 +44,13 @@ use tern_icons::Icon;
 
 pub(super) use self::log::find_keys as log_find_keys;
 pub use self::{
-	close::{guard_close, project_saved, project_unsaved},
-	log::{LogView, find as find_log, focused as log_focused, mount_log, sync_log},
+	close::{
+		asks_close, cancel as cancel_close, fileless, guard_close, project_saved, project_unsaved,
+	},
+	log::{
+		LogView, find as find_log, find_bar as log_find_bar, focused as log_focused, mount_log,
+		sync_log,
+	},
 	results::{load_all, plot_feed, select_rows},
 	script::Script,
 	tabs::{flush, insert_text, open_sql, save_files},
@@ -232,6 +237,11 @@ impl ExecuteView {
 	/// Whether it waits for a job of its own (statements, result pages).
 	pub fn busy(&self) -> bool {
 		self.running.is_some() || self.tabs.iter().any(|t| t.results.borrow().busy())
+	}
+
+	/// Whether statements run.
+	pub const fn runs(&self) -> bool {
+		self.running.is_some()
 	}
 
 	/// The current tab.
@@ -763,6 +773,11 @@ pub fn copy(app: &mut Tern, id: u64) -> bool {
 		.registered::<crate::view::sqlite::SqliteView>(id)
 		.is_some_and(|v| results::focused(app, v));
 	in_results && results::copy(app, id, results::CopyMode::Plain)
+}
+
+/// The shown editor's find bar while it is open.
+pub fn find_bar(app: &Tern, view: &SqliteView) -> Option<stencil_ui::NodeId> {
+	view.execute.tab()?.code.view(&app.ui)?.find_bar()
 }
 
 /// ⌘F in the area: the editor's find bar; whether it took the key.
