@@ -181,10 +181,10 @@ impl OmpSession {
 	/// Moves the session to `client`, a new connection to the same daemon
 	/// (after [`Update::Lost`], a redial reached it again): posts in flight
 	/// fail as [`OmpFailure::Lost`], and the hosted Carly's kept open goes
-	/// out again with `take: false` and the last reply seen.
-	pub fn reattach(&mut self, client: &Client) {
+	/// out again with `take: false` and the last reply seen. Whether it moved.
+	pub fn reattach(&mut self, client: &Client) -> bool {
 		if Arc::ptr_eq(&self.shared, &client.shared) {
-			return;
+			return false;
 		}
 		self.shared.subsystems().omps.remove(self.id);
 		self.id = client
@@ -194,6 +194,7 @@ impl OmpSession {
 			.insert(Arc::clone(&self.inbox));
 		self.shared = Arc::clone(&client.shared);
 		self.inbox.reconnect(&self.shared, self.id);
+		true
 	}
 }
 

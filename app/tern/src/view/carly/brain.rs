@@ -42,10 +42,8 @@ pub(crate) fn reattach(app: &mut crate::view::Tern, host: HostId, client: &Clien
 	if let Some(brain) = app.carly.brain.as_mut().and_then(Brain::host_mut)
 		&& brain.home == Some(host)
 		&& client.runs_carly()
-		&& let Some(session) = &mut brain.session
 	{
-		session.reattach(client);
-		brain.opened = false;
+		brain.reattach(client);
 	}
 }
 
@@ -538,6 +536,15 @@ impl HostBrain {
 		true
 	}
 
+	/// Moves her session to `client`, a new connection to her host.
+	fn reattach(&mut self, client: &Client) {
+		if let Some(session) = &mut self.session
+			&& session.reattach(client)
+		{
+			self.opened = false;
+		}
+	}
+
 	/// Starts her realtime voice over this window's WebRTC offer `sdp_offer`,
 	/// as `voice` (empty: her host's setting), once the last call there ended.
 	/// Her host answers [`Voice::Answer`], or [`Voice::CallEnded`] when it
@@ -683,5 +690,86 @@ impl HostBrain {
 				self.notice = Some(Notice::Failed(self.name.clone(), why));
 			},
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::daemon::wire;
+
+	/// A Carly this window holds on a host that answers nothing.
+	fn held() -> HostBrain {
+		let mut brain = HostBrain::new(Some(1), Open {
+			take:      false,
+			seen:      None,
+			model:     String::new(),
+			host:      tern_carly::prompt::Host::default(),
+			tools:     Vec::new(),
+			heartbeat: None,
+		});
+		brain.session = Some(Client::replaying(wire::VERSION).omp_session());
+		brain.reply(opened());
+		brain
+	}
+
+	fn opened() -> Reply {
+		Reply::Opened { workspace: String::new(), fresh: false, state: State::default() }
+	}
+
+	fn ended(call: &str, error: Option<&str>) -> Voice {
+		Voice::CallEnded { call: call.to_owned(), error: error.map(str::to_owned) }
+	}
+
+	/// The call running on the host.
+	fn running(brain: &HostBrain) -> String {
+		let Call::On(call) = &brain.call else {
+			panic!("no call: {:?}", brain.call);
+		};
+		call.clone()
+	}
+
+	#[test]
+	fn a_call_waits_for_the_last_ones_end_and_hears_only_its_own() {
+		let mut brain = held();
+		brain.voice_connect(String::from("first offer"), String::new());
+		let first = running(&brain);
+		brain.voice_stop();
+		brain.voice_connect(String::from("second offer"), String::new());
+		let queued = Call::Ending(first.clone(), Some((String::from("second offer"), String::new())));
+		for voice in [
+			Voice::Answer { call: first.clone(), sdp: String::from("late") },
+			Voice::Phase(String::from("speaking")),
+			ended("another window's", None),
+		] {
+			assert!(!brain.hears(&voice), "{voice:?}");
+			assert_eq!(brain.call, queued, "{voice:?}");
+		}
+		assert!(!brain.hears(&ended(&first, None)));
+		let second = running(&brain);
+		assert_ne!(first, second);
+		assert!(brain.hears(&Voice::Answer { call: second.clone(), sdp: String::from("v=0") }));
+		assert!(!brain.hears(&ended(&first, Some("late"))));
+		assert_eq!(running(&brain), second);
+		assert!(brain.hears(&ended(&second, Some("dropped"))));
+		assert_eq!(brain.call, Call::Off);
+	}
+
+	#[test]
+	fn a_new_connection_takes_no_call_until_the_host_opens_her() {
+		let mut brain = held();
+		assert!(brain.opened);
+		brain.voice_connect(String::from("offer"), String::new());
+		let client = Client::replaying(wire::VERSION);
+		brain.reattach(&client);
+		assert!(brain.held && !brain.opened);
+		brain.reply(opened());
+		assert!(brain.opened);
+		// The call ran on the old connection.
+		assert_eq!(brain.call, Call::Off);
+		assert!(matches!(brain.events[..], [Event::Voice(Voice::Ended(None))]), "{:?}", brain.events);
+		// The same connection again asks nothing new.
+		brain.reattach(&client);
+		assert!(brain.opened);
 	}
 }
