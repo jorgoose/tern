@@ -1546,6 +1546,16 @@ impl Shared {
 		self.level() >= wire::GIT_REVIEW_LEVEL
 	}
 
+	/// Whether the daemon names checkouts' github.com repositories.
+	pub(in crate::daemon) fn names_github_repos(&self) -> bool {
+		self.level() >= wire::GITHUB_REPO_LEVEL
+	}
+
+	/// Whether the daemon names the remotes of checkouts.
+	pub(in crate::daemon) fn names_remotes(&self) -> bool {
+		self.level() >= wire::GIT_REMOTES_LEVEL
+	}
+
 	/// Ends the event feed (the connection is gone): git finds fail, but a
 	/// browser tab's wait for the redial's [`GitLink::reattach`], which
 	/// always follows.

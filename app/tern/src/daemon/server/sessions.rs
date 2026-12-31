@@ -868,8 +868,9 @@ impl Daemon {
 	/// of its own, `Open` starts (or replaces) the session's engine (at most
 	/// [`MAX_GITS`] per client: more fail under the open's ticket), `Job`
 	/// goes to the engine and `Close` ends it; `Create` makes a repository
-	/// on a thread of its own ([`git_create`]) and `Avatar` asks the
-	/// client's avatar fetcher ([`GitAvatars`]).
+	/// on a thread of its own ([`git_create`]), `Avatar` asks the client's
+	/// avatar fetcher ([`GitAvatars`]) and `GitHub` and `Remotes` answer from
+	/// a thread as `Find` does, under the same cap.
 	pub(super) fn git_request(&mut self, from: u64, id: u64, json: &str) {
 		use stencil_files::proto::path_string;
 		use stencil_git::{
@@ -1005,6 +1006,51 @@ impl Daemon {
 					.ask(id, email, github);
 			},
 			GitRequest::Avatar { .. } => {},
+			GitRequest::GitHub { dir } => {
+				let Some(running) = client.sessions.errands.start(Errand::Find) else {
+					let reply =
+						GitReply::GitHub(Err(String::from("Too many repository lookups at once")));
+					send_git(&client.conn.tx, id, &reply);
+					return;
+				};
+				let tx = client.conn.tx.clone();
+				let looking =
+					stencil_thread::Builder::new("tern-daemon-github-repo", stencil_thread::Qos::User)
+						.spawn(move || {
+							let repo = crate::github::repo_at(&expand_home(&dir));
+							if running.end() {
+								send_git(&tx, id, &GitReply::GitHub(Ok(repo)));
+							}
+						});
+				if let Err(error) = looking {
+					let reply = GitReply::GitHub(Err(error.to_string()));
+					send_git(&client.conn.tx, id, &reply);
+				}
+			},
+			GitRequest::Remotes(dirs) => {
+				let Some(running) = client.sessions.errands.start(Errand::Find) else {
+					send_git(&client.conn.tx, id, &GitReply::Remotes(Vec::new()));
+					return;
+				};
+				let tx = client.conn.tx.clone();
+				let reading = stencil_thread::Builder::new(
+					"tern-daemon-git-remotes",
+					stencil_thread::Qos::Utility,
+				)
+				.spawn(move || {
+					let remotes = dirs
+						.iter()
+						.map(|dir| stencil_git::forge::remote_at(&expand_home(dir)))
+						.collect();
+					if running.end() {
+						send_git(&tx, id, &GitReply::Remotes(remotes));
+					}
+				});
+				if let Err(error) = reading {
+					tracing::warn!(%error, "cannot read git remotes");
+					send_git(&client.conn.tx, id, &GitReply::Remotes(Vec::new()));
+				}
+			},
 		}
 	}
 
